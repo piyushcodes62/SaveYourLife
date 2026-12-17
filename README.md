@@ -26,7 +26,7 @@ SaveYourLife is a local-first, light-themed health and nutrition web app built w
 - **Product Instruction Cards & Post-Meal Movement** (`src/components/ProductInstructionCards.tsx`, `src/lib/productGuidance.ts`, `src/components/ExerciseSuggestion.tsx`)
   - Dynamically generates 4 tailored guidance cards (*Portion & Budget*, *How to Prepare & Pair This*, *Label & Safety Breakdown*, and *Timing & Habit Guidance*) plus gym or home movement suggestions.
 - **Context-Aware AI Coach** (`src/components/CoachCard.tsx`, `src/lib/coach.ts`)
-  - Answers everyday nutrition, food-quality, workout, macro, hydration, and body-formula questions using your live profile and logged day .
+  - Answers everyday nutrition, food-quality, workout, macro, hydration, and body-formula questions using your live profile and logged day — with optional Groq (`llama-3.1-8b-instant`) and USDA API key support in **Settings**.
 - **Daily Tracking, Key Health Pillars & Progress Charts** (`src/pages/Dashboard.tsx`, `src/pages/Progress.tsx`, `src/components/HealthyKeyPoints.tsx`)
   - Track calories, macros, fiber/sugar/sodium, steps, hydration, sleep, workouts, and weigh-ins across 7, 14, and 30-day charts alongside **Key Points to Stay Healthy**.
 

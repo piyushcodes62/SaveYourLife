@@ -197,8 +197,12 @@ export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
 
   const onFile = (file: File | undefined) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
       setError('Please choose a JPG, PNG, or WebP image of the nutrition label.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Image is too large (max 10 MB).');
       return;
     }
     const reader = new FileReader();

@@ -4,7 +4,7 @@ import {
   Barcode, Search, Loader2, Plus, CheckCircle2, Camera, PenLine, X, RotateCcw,
   Upload, ScanLine, Globe,
 } from 'lucide-react';
-import { lookupBarcode, searchProducts, GRADE_COLORS } from '@/lib/food';
+import { lookupBarcode, sanitizeImageUrl, searchProducts, GRADE_COLORS } from '@/lib/food';
 import type { FoodCategory } from '@/lib/foodDb';
 import { addMeal } from '@/lib/storage';
 import { useAuth } from '@/lib/auth';
@@ -240,18 +240,20 @@ export default function Scanner({ onNavigate }: { onNavigate?: (tab: string) => 
   };
 
   const buildManualProduct = (): FoodProduct | null => {
-    const name = mName.trim();
+    const name = mName.trim().slice(0, 120);
     const cal = parseFloat(mCal);
     const g = mGrams.trim() === '' ? 100 : parseFloat(mGrams);
-    if (!name || !Number.isFinite(cal) || !Number.isFinite(g) || g <= 0) return null;
-    const num = (v: string) => {
+    if (!name || !Number.isFinite(cal) || cal < 0 || cal > 20000 || !Number.isFinite(g) || g <= 0 || g > 10000) {
+      return null;
+    }
+    const num = (v: string, max = 2000) => {
       const n = parseFloat(v);
-      return Number.isFinite(n) ? n : 0;
+      return Number.isFinite(n) && n >= 0 ? Math.min(max, n) : 0;
     };
     const sugar = num(mSugar);
-    const fiber = num(mFiber);
+    const fiber = num(mFiber, 500);
     const protein = num(mProtein);
-    const sodium = num(mSodium);
+    const sodium = num(mSodium, 50000);
     const safetyGrade = sugar > 20 || sodium > 650 ? 'D' : protein >= 15 || fiber >= 5 ? 'A' : 'B';
 
     return {
@@ -697,8 +699,8 @@ export default function Scanner({ onNavigate }: { onNavigate?: (tab: string) => 
           >
             <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-5 shadow-soft">
               <div className="flex items-start gap-4">
-                {selected.image ? (
-                  <img src={selected.image} alt="" className="w-16 h-16 rounded-2xl object-cover border border-slate-200" />
+                {sanitizeImageUrl(selected.image) ? (
+                  <img src={sanitizeImageUrl(selected.image)!} alt="" className="w-16 h-16 rounded-2xl object-cover border border-slate-200" />
                 ) : null}
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -845,8 +847,8 @@ export default function Scanner({ onNavigate }: { onNavigate?: (tab: string) => 
                   }}
                   className="w-full h-full flex items-center gap-3 bg-white border border-slate-200/80 hover:border-emerald-400 rounded-2xl px-4 py-3 shadow-card transition text-left"
                 >
-                  {r.image ? (
-                    <img src={r.image} alt="" className="w-11 h-11 rounded-xl object-cover border border-slate-100 shrink-0" />
+                  {sanitizeImageUrl(r.image) ? (
+                    <img src={sanitizeImageUrl(r.image)!} alt="" className="w-11 h-11 rounded-xl object-cover border border-slate-100 shrink-0" />
                   ) : null}
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold text-slate-900 truncate">{r.name}</p>

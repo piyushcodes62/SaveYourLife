@@ -1,6 +1,5 @@
 import type { DailyLog, Meal, Profile } from './types';
 import { computeTargetsFromProfile } from './nutrition';
-import { getAppSettings } from './storage';
 import { searchLocal } from './foodDb';
 
 export interface CoachMessage {
@@ -426,56 +425,50 @@ export async function askCoach(
   history: CoachMessage[],
   ctx: CoachContext,
 ): Promise<{ reply: string; mode: 'local' | 'groq' }> {
-  const settings = getAppSettings();
-  const groqKey = settings.groqApiKey?.trim();
+  try {
+    const targets = computeTargetsFromProfile(ctx.profile);
+    const eaten = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.calories), 0));
+    const protein = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.protein_g), 0));
+    const carbs = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.carbs_g), 0));
+    const fat = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.fat_g), 0));
 
-  if (groqKey) {
-    try {
-      const targets = computeTargetsFromProfile(ctx.profile);
-      const eaten = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.calories), 0));
-      const protein = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.protein_g), 0));
-      const carbs = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.carbs_g), 0));
-      const fat = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.fat_g), 0));
-      const mealList =
-        ctx.todayMeals
-          .slice(0, 10)
-          .map((m) => `${m.name} (${m.calories} kcal, P ${m.protein_g}g, grade ${m.safety_grade ?? '—'})`)
-          .join('; ') || 'none yet';
-
-      const sysPrompt =
-        `You are SaveYourLife Coach, a warm, practical personal nutrition and fitness coach. ` +
-        `User profile: ${ctx.profile?.track_type === 'gym' ? 'Gym training' : 'Daily wellness (non-gym)'}, goal ${ctx.profile?.goal ?? 'maintain'}, ` +
-        `BMR ${targets.bmr} kcal, TDEE ${targets.tdee} kcal, daily target ${targets.calories} kcal, ${targets.protein}g protein, ${targets.carbs}g carbs, ${targets.fat}g fat, ${targets.fiber}g fiber, ${targets.steps} steps, ${targets.waterMl}ml water. ` +
-        `Today logged: ${eaten} kcal, ${protein}g P, ${carbs}g C, ${fat}g F, ${ctx.todayLog?.steps ?? 0} steps, ${ctx.todayLog?.water_ml ?? 0}ml water. Meals: ${mealList}. ` +
-        `Keep answers practical, concise (under 180 words), and never diagnose illness.`;
-
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
+    const res = await fetch('/api/coach', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [...history.slice(-8), { role: 'user', content: question }],
+        context: {
+          trackType: ctx.profile?.track_type,
+          goal: ctx.profile?.goal,
+          calorieGoal: targets.calories,
+          stepGoal: targets.steps,
+          today: {
+            calories: eaten,
+            protein,
+            carbs,
+            fat,
+            steps: ctx.todayLog?.steps ?? 0,
+            waterMl: ctx.todayLog?.water_ml ?? 0,
+            meals: ctx.todayMeals.slice(0, 10).map((m) => ({
+              name: m.name,
+              calories: m.calories,
+              protein: m.protein_g,
+              grade: m.safety_grade,
+            })),
+          },
         },
-        body: JSON.stringify({
-          model: 'llama-3.1-8b-instant',
-          messages: [
-            { role: 'system', content: sysPrompt },
-            ...history.slice(-8),
-            { role: 'user', content: question },
-          ],
-          max_tokens: 450,
-          temperature: 0.65,
-        }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        const text = json?.choices?.[0]?.message?.content;
-        if (typeof text === 'string' && text.trim()) {
-          return { reply: text.trim(), mode: 'groq' };
-        }
+      }),
+    });
+
+    if (res.ok) {
+      const json = (await res.json()) as { mode?: string; reply?: string | null };
+      if (json.mode === 'groq' && typeof json.reply === 'string' && json.reply.trim()) {
+        return { reply: json.reply.trim(), mode: 'groq' };
       }
-    } catch {
-      // Seamlessly fall back to Smart Local Coach
     }
+  } catch {
+    // Seamlessly fall back to Smart Local Coach
   }
 
   return {

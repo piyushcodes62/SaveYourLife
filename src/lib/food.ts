@@ -1,13 +1,22 @@
 import type { FoodProduct, SafetyGrade } from './types';
 import { searchLocal, type FoodCategory } from './foodDb';
-import { getAppSettings } from './storage';
 
 // ---------------------------------------------------------------------------
 // Unified Global Food Search & Barcode Lookup:
 // 1. Curated Local Verified DB (instant, zero latency, offline-proof)
 // 2. Open Food Facts Search-a-licious API (3M+ global packaged products)
-// 3. USDA FoodData Central API (comprehensive whole & branded foods)
+// 3. USDA FoodData Central via server-side proxy (/api/food, disabled if unconfigured)
 // ---------------------------------------------------------------------------
+
+export function sanitizeImageUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 export { computeTargets, computeTargetsFromProfile, estimateCaloriesBurned } from './nutrition';
 
@@ -255,7 +264,7 @@ function mapOffProduct(off: OffProduct, barcode: string): FoodProduct | null {
       proteinPer100: per100.protein,
     }),
     safetyNotes: notes,
-    image: off.image_front_small_url || off.image_small_url || null,
+    image: sanitizeImageUrl(off.image_front_small_url || off.image_small_url),
   };
 }
 
@@ -347,14 +356,13 @@ export async function lookupBarcode(barcode: string): Promise<FoodProduct | null
   }
 
   try {
-    const apiKey = getAppSettings().usdaApiKey || 'DEMO_KEY';
     const usda = (await fetchJson(
-      `https://api.nal.usda.gov/fdc/v1/foods/search?query=${encodeURIComponent(clean)}&pageSize=3&api_key=${encodeURIComponent(apiKey)}`,
-    )) as { foods?: UsdaFood[] };
+      `/api/food?action=barcode&code=${encodeURIComponent(clean)}`,
+    )) as { foods?: UsdaFood[]; usdaEnabled?: boolean };
     const first = usda.foods?.[0];
     if (first) return mapUsdaFood(first);
   } catch {
-    // ignore secondary lookup errors
+    // ignore secondary lookup errors (or USDA unconfigured)
   }
   return null;
 }
@@ -395,15 +403,13 @@ export async function searchProducts(
     })
     .catch(() => [] as FoodProduct[]);
 
-  // Query USDA FoodData Central
-  const apiKey = getAppSettings().usdaApiKey || 'DEMO_KEY';
+  // Query USDA FoodData Central through server-side proxy (gracefully skipped if unconfigured)
   const usdaPromise = fetchJson(
-    `https://api.nal.usda.gov/fdc/v1/foods/search?query=${encodeURIComponent(
-      normalizedQ,
-    )}&pageSize=12&api_key=${encodeURIComponent(apiKey)}`,
+    `/api/food?action=search&q=${encodeURIComponent(normalizedQ)}`,
   )
     .then((res) => {
-      const json = res as { foods?: UsdaFood[] };
+      const json = res as { foods?: UsdaFood[]; usdaEnabled?: boolean };
+      if (!json.usdaEnabled) return [] as FoodProduct[];
       const out: FoodProduct[] = [];
       for (const f of json.foods || []) {
         const mapped = mapUsdaFood(f);

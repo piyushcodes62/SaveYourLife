@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  LayoutDashboard, Barcode, ScanLine, LineChart, LogOut, HeartPulse, Settings, X, Check, Key,
+  LayoutDashboard, Barcode, ScanLine, LineChart, LogOut, HeartPulse, Settings, X, Check, ShieldCheck, Trash2, Info,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { computeTargets } from '@/lib/nutrition';
-import { getAppSettings, saveAppSettings, upsertProfile } from '@/lib/storage';
+import { clearUserLocalData, upsertProfile } from '@/lib/storage';
 import type { ActivityLevel, Goal, Sex, TrackType } from '@/lib/types';
 import Dashboard from '@/pages/Dashboard';
 import Scanner from '@/pages/Scanner';
@@ -13,6 +13,7 @@ import LabelCheck from '@/pages/LabelCheck';
 import Progress from '@/pages/Progress';
 import Onboarding from '@/pages/Onboarding';
 import Login from '@/pages/Login';
+import PrivacyModal from '@/components/PrivacyModal';
 
 const TABS = [
   { id: 'home', label: 'Today', icon: LayoutDashboard },
@@ -34,9 +35,14 @@ export default function App() {
   const [heightCm, setHeightCm] = useState('');
   const [age, setAge] = useState('');
   const [sex, setSex] = useState<Sex>('male');
-  const [groqKey, setGroqKey] = useState('');
-  const [usdaKey, setUsdaKey] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [showPrivacy, setShowPrivacy] = useState(false);
+  const [serverStatus, setServerStatus] = useState<{ groq: boolean; usda: boolean }>({
+    groq: false,
+    usda: false,
+  });
 
   if (loading) {
     return (
@@ -57,18 +63,45 @@ export default function App() {
     setHeightCm(String(profile.height_cm ?? 172));
     setAge(String(profile.age ?? 28));
     setSex(profile.sex ?? 'male');
-    const appCfg = getAppSettings();
-    setGroqKey(appCfg.groqApiKey ?? '');
-    setUsdaKey(appCfg.usdaApiKey ?? '');
+    setSettingsError(null);
+    setConfirmReset(false);
     setShowSettings(true);
+
+    void Promise.all([
+      fetch('/api/coach', { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.json() : { liveAiEnabled: false }))
+        .catch(() => ({ liveAiEnabled: false })),
+      fetch('/api/food?action=status', { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.json() : { usdaEnabled: false }))
+        .catch(() => ({ usdaEnabled: false })),
+    ]).then(([coachRes, foodRes]) => {
+      setServerStatus({
+        groq: Boolean((coachRes as { liveAiEnabled?: boolean }).liveAiEnabled),
+        usda: Boolean((foodRes as { usdaEnabled?: boolean }).usdaEnabled),
+      });
+    });
   };
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSettingsError(null);
+    const w = parseFloat(weightKg);
+    const h = parseFloat(heightCm);
+    const a = parseInt(age, 10);
+    if (!Number.isFinite(w) || w < 30 || w > 280) {
+      setSettingsError('Weight must be between 30 and 280 kg.');
+      return;
+    }
+    if (!Number.isFinite(h) || h < 100 || h > 240) {
+      setSettingsError('Height must be between 100 and 240 cm.');
+      return;
+    }
+    if (!Number.isFinite(a) || a < 12 || a > 100) {
+      setSettingsError('Age must be between 12 and 100.');
+      return;
+    }
+
     setSavingSettings(true);
-    const w = parseFloat(weightKg) || profile.weight_kg || 70;
-    const h = parseFloat(heightCm) || profile.height_cm || 172;
-    const a = parseInt(age, 10) || profile.age || 28;
     const targets = computeTargets({
       sex,
       age: a,
@@ -93,13 +126,16 @@ export default function App() {
       daily_water_goal_ml: targets.waterMl,
       updated_at: new Date().toISOString(),
     });
-    saveAppSettings({
-      groqApiKey: groqKey.trim() || undefined,
-      usdaApiKey: usdaKey.trim() || undefined,
-    });
     await refreshProfile();
     setSavingSettings(false);
     setShowSettings(false);
+  };
+
+  const handleResetLocalData = async () => {
+    clearUserLocalData(profile.id);
+    setConfirmReset(false);
+    setShowSettings(false);
+    await refreshProfile();
   };
 
   return (
@@ -134,7 +170,14 @@ export default function App() {
 
         <div className="mt-auto pt-6 border-t border-slate-100 space-y-1">
           <div className="px-3 py-2 mb-2 rounded-xl bg-slate-50 border border-slate-200/70">
-            <p className="text-xs font-bold text-slate-800 truncate">{profile.full_name || profile.email}</p>
+            <div className="flex items-center justify-between gap-1">
+              <p className="text-xs font-bold text-slate-800 truncate">{profile.full_name || profile.email}</p>
+              {session.isDemo && (
+                <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                  Demo
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-slate-500">
               {profile.daily_calorie_goal} kcal · {profile.track_type === 'gym' ? 'Gym' : 'Wellness'}
             </p>
@@ -310,37 +353,95 @@ export default function App() {
                 </label>
               </div>
 
-              <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                  <Key className="w-3.5 h-3.5" /> Optional Live API Keys (stored locally)
+              <div className="pt-3 border-t border-slate-100 space-y-2.5 text-xs">
+                <p className="font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" /> Verification &amp; Server Integrations
                 </p>
-                <input
-                  type="password"
-                  value={groqKey}
-                  onChange={(e) => setGroqKey(e.target.value)}
-                  placeholder="Optional Groq API key (blank = Smart Local Coach)"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs"
-                />
-                <input
-                  type="password"
-                  value={usdaKey}
-                  onChange={(e) => setUsdaKey(e.target.value)}
-                  placeholder="Optional USDA FoodData API key (blank = DEMO_KEY)"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs"
-                />
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                    <p className="text-[10px] text-slate-500 font-semibold uppercase">Account Status</p>
+                    <p className="font-bold text-slate-800 mt-0.5">
+                      {session.isDemo ? 'Portfolio Demo' : session.emailVerified ? 'Email Verified' : 'Unverified'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                    <p className="text-[10px] text-slate-500 font-semibold uppercase">Phone Verification</p>
+                    <p className="font-bold text-amber-700 mt-0.5">Unavailable (No SMS)</p>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                    <p className="text-[10px] text-slate-500 font-semibold uppercase">AI Coach</p>
+                    <p className="font-bold text-slate-800 mt-0.5">
+                      {serverStatus.groq ? 'Groq Server Proxy' : 'Smart Local Coach'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                    <p className="text-[10px] text-slate-500 font-semibold uppercase">USDA FoodData</p>
+                    <p className="font-bold text-slate-800 mt-0.5">
+                      {serverStatus.usda ? 'Server Proxy Active' : 'Disabled (OFF + Local Active)'}
+                    </p>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Health, nutrition, weight, sleep, and activity logs are stored locally in browser{' '}
+                  <code className="bg-slate-100 px-1 rounded">localStorage</code> (unencrypted). Never a medical service.
+                </p>
               </div>
+
+              {settingsError && (
+                <p className="text-xs rounded-xl px-3 py-2 bg-rose-50 text-rose-700 border border-rose-200">
+                  {settingsError}
+                </p>
+              )}
 
               <button
                 type="submit"
                 disabled={savingSettings}
                 className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl transition text-sm"
               >
-                <Check className="w-4 h-4" /> Save & Recalculate Official Targets
+                <Check className="w-4 h-4" /> Save &amp; Recalculate Official Targets
               </button>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPrivacy(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-emerald-700"
+                >
+                  <Info className="w-3.5 h-3.5" /> Privacy &amp; Portfolio Policy
+                </button>
+                {!confirmReset ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 hover:text-rose-700"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Reset / Delete Local Data
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleResetLocalData()}
+                      className="text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(false)}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-700 px-2 py-1.5"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
             </motion.form>
           </motion.div>
         )}
       </AnimatePresence>
+
+      <PrivacyModal open={showPrivacy} onClose={() => setShowPrivacy(false)} />
     </div>
   );
 }

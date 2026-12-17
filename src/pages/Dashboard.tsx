@@ -71,7 +71,7 @@ export default function Dashboard({ onNavigate }: { onNavigate: (tab: string) =>
 
   const weighIn = async () => {
     const w = parseFloat(weightInput);
-    if (!Number.isFinite(w) || w <= 20 || !profile) return;
+    if (!Number.isFinite(w) || w < 20 || w > 350 || !profile) return;
     saveLog({ weight_kg: w });
     const nextTargets = computeTargets({
       sex: profile.sex ?? 'other',
@@ -96,8 +96,8 @@ export default function Dashboard({ onNavigate }: { onNavigate: (tab: string) =>
 
   const addSteps = () => {
     const s = parseInt(stepsInput, 10);
-    if (!Number.isFinite(s) || s <= 0) return;
-    saveLog({ steps: steps + s });
+    if (!Number.isFinite(s) || s <= 0 || s > 100000) return;
+    saveLog({ steps: Math.min(200000, steps + s) });
     setStepsInput('');
   };
 
@@ -114,8 +114,8 @@ export default function Dashboard({ onNavigate }: { onNavigate: (tab: string) =>
 
   const logWorkout = () => {
     if (!userId) return;
-    const mins = parseInt(workoutMin, 10) || 25;
-    const label = workoutName.trim() || (profile?.track_type === 'gym' ? 'Strength Training' : 'Brisk Walk');
+    const mins = Math.max(1, Math.min(600, parseInt(workoutMin, 10) || 25));
+    const label = (workoutName.trim() || (profile?.track_type === 'gym' ? 'Strength Training' : 'Brisk Walk')).slice(0, 100);
     const weight = profile?.weight_kg ?? 70;
     const burn = Math.round(mins * (weight * 0.085));
     const next = addWorkoutToDate(userId, today, {
@@ -138,7 +138,7 @@ export default function Dashboard({ onNavigate }: { onNavigate: (tab: string) =>
   const handleSaveMealCalories = () => {
     if (!userId || !inspectMeal) return;
     const nextCal = parseFloat(editCalories);
-    if (!Number.isFinite(nextCal) || nextCal < 0) return;
+    if (!Number.isFinite(nextCal) || nextCal < 0 || nextCal > 20000) return;
     const factor = inspectMeal.calories > 0 ? nextCal / inspectMeal.calories : 1;
     const updated = updateMeal(userId, inspectMeal.id, {
       calories: Math.round(nextCal),

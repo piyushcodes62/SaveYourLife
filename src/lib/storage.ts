@@ -1,319 +1,272 @@
 import { format, subDays } from 'date-fns';
-import type { DailyLog, Meal, Profile, WorkoutEntry } from './types';
-import { computeTargets } from './nutrition';
+import type { DailyLog, Meal, MealType, Profile, TrackType, Goal, Sex, ActivityLevel, WorkoutEntry } from './types';
+import { computeTargets } from './nutrition.ts';
 
 // ---------------------------------------------------------------------------
-// Local-first persistent data store (localStorage) with multi-user auth,
-// salted SHA-256 password hashing, OTP password recovery (email or phone),
-// and one-click realistic demo account seeding.
+// Hardened Local-First Health Data Store (browser localStorage)
+// - Stores ONLY local health/nutrition logs, profile preferences, and demo sandbox data.
+// - Real user authentication, sessions, email verification, and password resets are
+//   managed server-side (/api/auth -> Supabase Auth), NEVER in localStorage.
+// - Browser storage is unencrypted and accessible to same-origin scripts; all reads
+//   are validated at runtime and sanitized against prototype-pollution keys.
 // ---------------------------------------------------------------------------
 
 const KEYS = {
-  USERS: 'syl_users_v2',
-  SESSION: 'syl_session_v2',
   PROFILES: 'syl_profiles_v2',
   MEALS: 'syl_meals_v2',
   DAILY_LOGS: 'syl_daily_logs_v2',
-  OTPS: 'syl_otps_v2',
-  SETTINGS: 'syl_app_settings_v2',
+  DEMO_SESSION: 'syl_demo_session_v1',
 } as const;
 
-export interface StoredUser {
-  id: string;
+const LEGACY_UNSAFE_KEYS = [
+  'syl_users_v2',
+  'syl_session_v2',
+  'syl_otps_v2',
+  'syl_app_settings_v2',
+] as const;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export interface AppSession {
+  userId: string;
   email: string;
   phone: string | null;
   fullName: string | null;
-  salt: string;
-  passwordHash: string;
-  createdAt: string;
+  emailVerified: boolean;
+  phoneVerified: false;
+  isDemo: boolean;
 }
 
-export interface LocalSession {
-  userId: string;
-  email: string;
-  phone: string | null;
-  signedInAt: string;
+export function purgeLegacyUnsafeStorage(): void {
+  try {
+    for (const k of LEGACY_UNSAFE_KEYS) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors in restricted browser contexts
+  }
 }
 
-interface OtpRecord {
-  userId: string;
-  channel: 'email' | 'phone';
-  target: string;
-  code: string;
-  expiresAt: number;
-  attempts: number;
-  verified: boolean;
+function stripUnsafeKeys(value: unknown, depth = 0): unknown {
+  if (depth > 12) return null;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUnsafeKeys(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    out[k] = stripUnsafeKeys(v, depth + 1);
+  }
+  return out;
 }
 
-export interface AppSettings {
-  groqApiKey?: string;
-  usdaApiKey?: string;
-}
-
-function readJson<T>(key: string, fallback: T): T {
+function readValidatedJson<T>(key: string, fallback: T, validator: (val: unknown) => val is T): T {
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    if (!raw || raw.length > 2_000_000) return fallback;
+    const parsed = stripUnsafeKeys(JSON.parse(raw));
+    return validator(parsed) ? parsed : fallback;
   } catch {
     return fallback;
   }
 }
 
 function writeJson<T>(key: string, value: T): void {
-  localStorage.setItem(key, JSON.stringify(value));
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore quota/storage errors gracefully
+  }
 }
 
-function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase();
-}
-
-export function normalizePhone(phone: string): string {
-  return phone.replace(/[^\d+]/g, '');
-}
-
-function randomHex(bytes = 12): string {
+function randomHex(bytes = 8): string {
   const arr = new Uint8Array(bytes);
   crypto.getRandomValues(arr);
   return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function hashPassword(password: string, salt: string): Promise<string> {
-  const input = `${salt}:${password}`;
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const encoded = new TextEncoder().encode(input);
-    const digest = await crypto.subtle.digest('SHA-256', encoded);
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  // Safe deterministic fallback if subtle is unavailable in non-secure context
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16);
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
 }
 
-// ---- Settings (optional external API keys) ----
-
-export function getAppSettings(): AppSettings {
-  return readJson<AppSettings>(KEYS.SETTINGS, {});
+function isFiniteNum(v: unknown, min = -1e6, max = 1e6): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 }
 
-export function saveAppSettings(patch: Partial<AppSettings>): AppSettings {
-  const next = { ...getAppSettings(), ...patch };
-  writeJson(KEYS.SETTINGS, next);
-  return next;
+function isValidIsoDate(v: unknown): v is string {
+  return typeof v === 'string' && v.length >= 8 && !Number.isNaN(Date.parse(v));
 }
 
-// ---- Auth & OTP Password Reset ----
+const TRACK_TYPES = new Set<TrackType>(['gym', 'no_gym']);
+const GOALS = new Set<Goal>(['lose', 'maintain', 'gain']);
+const SEXES = new Set<Sex>(['male', 'female', 'other']);
+const ACTIVITIES = new Set<ActivityLevel>(['sedentary', 'light', 'moderate', 'active', 'athlete']);
+const MEAL_TYPES = new Set<MealType>(['breakfast', 'lunch', 'dinner', 'snack']);
 
-export function getSession(): LocalSession | null {
-  return readJson<LocalSession | null>(KEYS.SESSION, null);
-}
-
-export function signOutLocal(): void {
-  localStorage.removeItem(KEYS.SESSION);
-}
-
-export async function registerLocalUser(params: {
-  fullName: string;
-  email: string;
-  phone?: string;
-  password: string;
-}): Promise<{ user: StoredUser; session: LocalSession }> {
-  const email = normalizeEmail(params.email);
-  const phone = params.phone?.trim() ? normalizePhone(params.phone) : null;
-  if (!email || !email.includes('@')) throw new Error('Enter a valid email address.');
-  if (params.password.length < 8) throw new Error('Password must be at least 8 characters.');
-
-  const users = readJson<StoredUser[]>(KEYS.USERS, []);
-  if (users.some((u) => u.email === email)) {
-    throw new Error('An account with this email already exists. Try signing in instead.');
-  }
-  if (phone && users.some((u) => u.phone === phone)) {
-    throw new Error('An account with this phone number already exists.');
-  }
-
-  const salt = randomHex(12);
-  const passwordHash = await hashPassword(params.password, salt);
-  const user: StoredUser = {
-    id: `usr_${randomHex(8)}`,
-    email,
-    phone,
-    fullName: params.fullName.trim() || null,
-    salt,
-    passwordHash,
-    createdAt: new Date().toISOString(),
+function sanitizeProfile(raw: unknown): Profile | null {
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.id !== 'string' || !raw.id || typeof raw.email !== 'string') return null;
+  if (!TRACK_TYPES.has(raw.track_type as TrackType)) return null;
+  if (!GOALS.has(raw.goal as Goal)) return null;
+  return {
+    id: raw.id.slice(0, 128),
+    email: raw.email.slice(0, 254),
+    phone: typeof raw.phone === 'string' ? raw.phone.slice(0, 24) : null,
+    full_name: typeof raw.full_name === 'string' ? raw.full_name.slice(0, 80) : null,
+    track_type: raw.track_type as TrackType,
+    goal: raw.goal as Goal,
+    sex: SEXES.has(raw.sex as Sex) ? (raw.sex as Sex) : null,
+    age: isFiniteNum(raw.age, 12, 120) ? raw.age : null,
+    height_cm: isFiniteNum(raw.height_cm, 80, 260) ? raw.height_cm : null,
+    weight_kg: isFiniteNum(raw.weight_kg, 20, 400) ? raw.weight_kg : null,
+    activity_level: ACTIVITIES.has(raw.activity_level as ActivityLevel)
+      ? (raw.activity_level as ActivityLevel)
+      : 'moderate',
+    daily_calorie_goal: isFiniteNum(raw.daily_calorie_goal, 500, 10000) ? raw.daily_calorie_goal : null,
+    daily_step_goal: isFiniteNum(raw.daily_step_goal, 500, 100000) ? raw.daily_step_goal : null,
+    daily_water_goal_ml: isFiniteNum(raw.daily_water_goal_ml, 500, 15000) ? raw.daily_water_goal_ml : null,
+    created_at: isValidIsoDate(raw.created_at) ? raw.created_at : new Date().toISOString(),
+    updated_at: isValidIsoDate(raw.updated_at) ? raw.updated_at : new Date().toISOString(),
   };
-
-  users.push(user);
-  writeJson(KEYS.USERS, users);
-
-  const session: LocalSession = {
-    userId: user.id,
-    email: user.email,
-    phone: user.phone,
-    signedInAt: new Date().toISOString(),
-  };
-  writeJson(KEYS.SESSION, session);
-  return { user, session };
 }
 
-export async function signInLocalUser(identifier: string, password: string): Promise<LocalSession> {
-  const raw = identifier.trim();
-  const isEmail = raw.includes('@');
-  const normEmail = normalizeEmail(raw);
-  const normPhone = normalizePhone(raw);
-
-  const users = readJson<StoredUser[]>(KEYS.USERS, []);
-  const user = users.find((u) => (isEmail ? u.email === normEmail : u.phone && u.phone === normPhone));
-  if (!user) throw new Error('Account not found. Check your email/phone or create an account.');
-
-  const hash = await hashPassword(password, user.salt);
-  if (hash !== user.passwordHash) throw new Error('Incorrect password. Use Forgot password if needed.');
-
-  const session: LocalSession = {
-    userId: user.id,
-    email: user.email,
-    phone: user.phone,
-    signedInAt: new Date().toISOString(),
+function sanitizeMeal(raw: unknown): Meal | null {
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.id !== 'string' || typeof raw.user_id !== 'string' || typeof raw.name !== 'string') return null;
+  if (!isValidIsoDate(raw.logged_at)) return null;
+  return {
+    id: raw.id.slice(0, 80),
+    user_id: raw.user_id.slice(0, 128),
+    name: raw.name.slice(0, 160),
+    brand: typeof raw.brand === 'string' ? raw.brand.slice(0, 100) : null,
+    barcode: typeof raw.barcode === 'string' ? raw.barcode.slice(0, 64) : null,
+    meal_type: MEAL_TYPES.has(raw.meal_type as MealType) ? (raw.meal_type as MealType) : 'snack',
+    serving_g: isFiniteNum(raw.serving_g, 0, 10000) ? raw.serving_g : null,
+    calories: isFiniteNum(raw.calories, 0, 20000) ? raw.calories : 0,
+    protein_g: isFiniteNum(raw.protein_g, 0, 2000) ? raw.protein_g : 0,
+    carbs_g: isFiniteNum(raw.carbs_g, 0, 2000) ? raw.carbs_g : 0,
+    fat_g: isFiniteNum(raw.fat_g, 0, 2000) ? raw.fat_g : 0,
+    fiber_g: isFiniteNum(raw.fiber_g, 0, 500) ? raw.fiber_g : 0,
+    sugar_g: isFiniteNum(raw.sugar_g, 0, 2000) ? raw.sugar_g : 0,
+    sodium_mg: isFiniteNum(raw.sodium_mg, 0, 50000) ? raw.sodium_mg : 0,
+    nutri_score: typeof raw.nutri_score === 'string' ? raw.nutri_score.slice(0, 4) : null,
+    safety_grade: typeof raw.safety_grade === 'string' ? raw.safety_grade.slice(0, 4) : null,
+    additives_count: isFiniteNum(raw.additives_count, 0, 200) ? raw.additives_count : null,
+    additives: Array.isArray(raw.additives)
+      ? raw.additives.filter((a): a is string => typeof a === 'string').slice(0, 30)
+      : undefined,
+    safety_notes: Array.isArray(raw.safety_notes)
+      ? raw.safety_notes.filter((n): n is string => typeof n === 'string').slice(0, 20)
+      : undefined,
+    logged_at: raw.logged_at,
   };
-  writeJson(KEYS.SESSION, session);
-  return session;
 }
 
-export function requestPasswordOtp(channel: 'email' | 'phone', target: string): {
-  code: string;
-  maskedTarget: string;
-  expiresInSeconds: number;
-} {
-  const cleanTarget = channel === 'email' ? normalizeEmail(target) : normalizePhone(target);
-  if (!cleanTarget) {
-    throw new Error(channel === 'email' ? 'Enter your registered email.' : 'Enter your registered phone number.');
-  }
-
-  const users = readJson<StoredUser[]>(KEYS.USERS, []);
-  const user = users.find((u) => (channel === 'email' ? u.email === cleanTarget : u.phone === cleanTarget));
-  if (!user) {
-    throw new Error(
-      channel === 'email'
-        ? 'No local account found with that email address.'
-        : 'No local account found with that phone number.',
-    );
-  }
-
-  // Generate 6-digit numeric OTP
-  const arr = new Uint32Array(1);
-  crypto.getRandomValues(arr);
-  const code = String(100000 + (arr[0] % 900000));
-
-  const otps = readJson<Record<string, OtpRecord>>(KEYS.OTPS, {});
-  const expiresInSeconds = 300;
-  otps[`${channel}:${cleanTarget}`] = {
-    userId: user.id,
-    channel,
-    target: cleanTarget,
-    code,
-    expiresAt: Date.now() + expiresInSeconds * 1000,
-    attempts: 0,
-    verified: false,
+function sanitizeWorkout(raw: unknown): WorkoutEntry | null {
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.id !== 'string' || typeof raw.name !== 'string') return null;
+  const type = raw.type;
+  const validType = type === 'strength' || type === 'cardio' || type === 'mobility' || type === 'walk' ? type : 'walk';
+  return {
+    id: raw.id.slice(0, 64),
+    name: raw.name.slice(0, 100),
+    duration_min: isFiniteNum(raw.duration_min, 1, 600) ? raw.duration_min : 20,
+    calories_burned: isFiniteNum(raw.calories_burned, 0, 5000) ? raw.calories_burned : 0,
+    type: validType,
+    logged_at: isValidIsoDate(raw.logged_at) ? raw.logged_at : new Date().toISOString(),
   };
-  writeJson(KEYS.OTPS, otps);
-
-  const maskedTarget =
-    channel === 'email'
-      ? cleanTarget.replace(/(^.).*(@.*$)/, '$1***$2')
-      : cleanTarget.replace(/.(?=.{4})/g, '*');
-
-  return { code, maskedTarget, expiresInSeconds };
 }
 
-export function verifyPasswordOtp(channel: 'email' | 'phone', target: string, enteredCode: string): boolean {
-  const cleanTarget = channel === 'email' ? normalizeEmail(target) : normalizePhone(target);
-  const otps = readJson<Record<string, OtpRecord>>(KEYS.OTPS, {});
-  const key = `${channel}:${cleanTarget}`;
-  const rec = otps[key];
-
-  if (!rec) throw new Error('No verification code requested. Please request a new OTP.');
-  if (Date.now() > rec.expiresAt) throw new Error('This OTP has expired. Please request a new code.');
-  if (rec.attempts >= 5) throw new Error('Too many incorrect attempts. Request a new OTP.');
-
-  if (enteredCode.trim() !== rec.code) {
-    rec.attempts += 1;
-    otps[key] = rec;
-    writeJson(KEYS.OTPS, otps);
-    throw new Error(`Invalid OTP. ${5 - rec.attempts} attempt(s) remaining.`);
-  }
-
-  rec.verified = true;
-  otps[key] = rec;
-  writeJson(KEYS.OTPS, otps);
-  return true;
+function sanitizeDailyLog(raw: unknown): DailyLog | null {
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.id !== 'string' || typeof raw.user_id !== 'string') return null;
+  if (typeof raw.log_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.log_date)) return null;
+  const workouts = Array.isArray(raw.workouts)
+    ? raw.workouts.map(sanitizeWorkout).filter((w): w is WorkoutEntry => w !== null).slice(0, 25)
+    : [];
+  return {
+    id: raw.id.slice(0, 64),
+    user_id: raw.user_id.slice(0, 128),
+    log_date: raw.log_date,
+    weight_kg: isFiniteNum(raw.weight_kg, 20, 400) ? raw.weight_kg : null,
+    steps: isFiniteNum(raw.steps, 0, 200000) ? raw.steps : 0,
+    water_ml: isFiniteNum(raw.water_ml, 0, 20000) ? raw.water_ml : 0,
+    sleep_hours: isFiniteNum(raw.sleep_hours, 0, 24) ? raw.sleep_hours : null,
+    workouts,
+    created_at: isValidIsoDate(raw.created_at) ? raw.created_at : new Date().toISOString(),
+  };
 }
 
-export async function resetPasswordWithOtp(params: {
-  channel: 'email' | 'phone';
-  target: string;
-  code: string;
-  newPassword: string;
-}): Promise<LocalSession> {
-  if (params.newPassword.length < 8) {
-    throw new Error('New password must be at least 8 characters.');
+function readProfilesMap(): Record<string, Profile> {
+  const raw = readValidatedJson<Record<string, unknown>>(KEYS.PROFILES, {}, isPlainRecord);
+  const out: Record<string, Profile> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const p = sanitizeProfile(v);
+    if (p) out[k] = p;
   }
-  const cleanTarget = params.channel === 'email' ? normalizeEmail(params.target) : normalizePhone(params.target);
-  const otps = readJson<Record<string, OtpRecord>>(KEYS.OTPS, {});
-  const key = `${params.channel}:${cleanTarget}`;
-  const rec = otps[key];
+  return out;
+}
 
-  if (!rec || !rec.verified || rec.code !== params.code.trim()) {
-    throw new Error('OTP verification required before resetting password.');
+function readMealsArray(): Meal[] {
+  const raw = readValidatedJson<unknown[]>(KEYS.MEALS, [], Array.isArray);
+  return raw.map(sanitizeMeal).filter((m): m is Meal => m !== null);
+}
+
+function readDailyLogsArray(): DailyLog[] {
+  const raw = readValidatedJson<unknown[]>(KEYS.DAILY_LOGS, [], Array.isArray);
+  return raw.map(sanitizeDailyLog).filter((l): l is DailyLog => l !== null);
+}
+
+// ---- Local Data Reset / Deletion ----
+
+export function clearUserLocalData(userId: string): void {
+  const profiles = readProfilesMap();
+  delete profiles[userId];
+  writeJson(KEYS.PROFILES, profiles);
+
+  const meals = readMealsArray().filter((m) => m.user_id !== userId);
+  writeJson(KEYS.MEALS, meals);
+
+  const logs = readDailyLogsArray().filter((l) => l.user_id !== userId);
+  writeJson(KEYS.DAILY_LOGS, logs);
+}
+
+export function clearAllAppLocalData(): void {
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('syl_')) toRemove.push(k);
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
   }
-  if (Date.now() > rec.expiresAt) {
-    throw new Error('OTP session expired. Request a new verification code.');
-  }
-
-  const users = readJson<StoredUser[]>(KEYS.USERS, []);
-  const idx = users.findIndex((u) => u.id === rec.userId);
-  if (idx === -1) throw new Error('Account not found.');
-
-  const salt = randomHex(12);
-  const passwordHash = await hashPassword(params.newPassword, salt);
-  users[idx] = { ...users[idx], salt, passwordHash };
-  writeJson(KEYS.USERS, users);
-
-  delete otps[key];
-  writeJson(KEYS.OTPS, otps);
-
-  const session: LocalSession = {
-    userId: users[idx].id,
-    email: users[idx].email,
-    phone: users[idx].phone,
-    signedInAt: new Date().toISOString(),
-  };
-  writeJson(KEYS.SESSION, session);
-  return session;
 }
 
 // ---- Profiles ----
 
 export function getProfile(userId: string): Profile | null {
-  const profiles = readJson<Record<string, Profile>>(KEYS.PROFILES, {});
+  const profiles = readProfilesMap();
   return profiles[userId] ?? null;
 }
 
 export function upsertProfile(profile: Profile): Profile {
-  const profiles = readJson<Record<string, Profile>>(KEYS.PROFILES, {});
-  profiles[profile.id] = profile;
+  const clean = sanitizeProfile(profile);
+  if (!clean) throw new Error('Invalid profile data.');
+  const profiles = readProfilesMap();
+  profiles[clean.id] = clean;
   writeJson(KEYS.PROFILES, profiles);
-  return profile;
+  return clean;
 }
 
 // ---- Meals ----
 
 export function getMeals(userId: string): Meal[] {
-  const all = readJson<Meal[]>(KEYS.MEALS, []);
-  return all
+  return readMealsArray()
     .filter((m) => m.user_id === userId)
     .sort((a, b) => new Date(b.logged_at).getTime() - new Date(a.logged_at).getTime());
 }
@@ -323,28 +276,32 @@ export function getMealsForDateRange(userId: string, fromDateYmd: string): Meal[
 }
 
 export function addMeal(meal: Omit<Meal, 'id' | 'logged_at'> & { logged_at?: string }): Meal {
-  const all = readJson<Meal[]>(KEYS.MEALS, []);
-  const created: Meal = {
+  const all = readMealsArray();
+  const candidate: Meal = {
     ...meal,
     id: `meal_${randomHex(6)}`,
     logged_at: meal.logged_at ?? new Date().toISOString(),
   };
-  all.push(created);
+  const clean = sanitizeMeal(candidate);
+  if (!clean) throw new Error('Invalid meal data.');
+  all.push(clean);
   writeJson(KEYS.MEALS, all);
-  return created;
+  return clean;
 }
 
 export function updateMeal(userId: string, mealId: string, patch: Partial<Meal>): Meal | null {
-  const all = readJson<Meal[]>(KEYS.MEALS, []);
+  const all = readMealsArray();
   const idx = all.findIndex((m) => m.id === mealId && m.user_id === userId);
   if (idx === -1) return null;
-  all[idx] = { ...all[idx], ...patch };
+  const merged = sanitizeMeal({ ...all[idx], ...patch, id: all[idx].id, user_id: all[idx].user_id });
+  if (!merged) return null;
+  all[idx] = merged;
   writeJson(KEYS.MEALS, all);
   return all[idx];
 }
 
 export function deleteMeal(userId: string, mealId: string): void {
-  const all = readJson<Meal[]>(KEYS.MEALS, []);
+  const all = readMealsArray();
   writeJson(
     KEYS.MEALS,
     all.filter((m) => !(m.id === mealId && m.user_id === userId)),
@@ -354,15 +311,13 @@ export function deleteMeal(userId: string, mealId: string): void {
 // ---- Daily Logs ----
 
 export function getDailyLogs(userId: string, fromDateYmd?: string): DailyLog[] {
-  const all = readJson<DailyLog[]>(KEYS.DAILY_LOGS, []);
-  return all
+  return readDailyLogsArray()
     .filter((l) => l.user_id === userId && (!fromDateYmd || l.log_date >= fromDateYmd))
     .sort((a, b) => a.log_date.localeCompare(b.log_date));
 }
 
 export function getDailyLogForDate(userId: string, logDate: string): DailyLog | null {
-  const all = readJson<DailyLog[]>(KEYS.DAILY_LOGS, []);
-  return all.find((l) => l.user_id === userId && l.log_date === logDate) ?? null;
+  return readDailyLogsArray().find((l) => l.user_id === userId && l.log_date === logDate) ?? null;
 }
 
 export function upsertDailyLog(
@@ -370,14 +325,22 @@ export function upsertDailyLog(
   logDate: string,
   patch: Partial<Omit<DailyLog, 'id' | 'user_id' | 'log_date' | 'created_at'>>,
 ): DailyLog {
-  const all = readJson<DailyLog[]>(KEYS.DAILY_LOGS, []);
+  const all = readDailyLogsArray();
   const idx = all.findIndex((l) => l.user_id === userId && l.log_date === logDate);
   if (idx !== -1) {
-    all[idx] = { ...all[idx], ...patch };
+    const merged = sanitizeDailyLog({
+      ...all[idx],
+      ...patch,
+      id: all[idx].id,
+      user_id: all[idx].user_id,
+      log_date: all[idx].log_date,
+    });
+    if (!merged) throw new Error('Invalid daily log update.');
+    all[idx] = merged;
     writeJson(KEYS.DAILY_LOGS, all);
     return all[idx];
   }
-  const created: DailyLog = {
+  const created = sanitizeDailyLog({
     id: `log_${randomHex(6)}`,
     user_id: userId,
     log_date: logDate,
@@ -387,13 +350,18 @@ export function upsertDailyLog(
     sleep_hours: patch.sleep_hours ?? null,
     workouts: patch.workouts ?? [],
     created_at: new Date().toISOString(),
-  };
+  });
+  if (!created) throw new Error('Invalid daily log entry.');
   all.push(created);
   writeJson(KEYS.DAILY_LOGS, all);
   return created;
 }
 
-export function addWorkoutToDate(userId: string, logDate: string, workout: Omit<WorkoutEntry, 'id' | 'logged_at'>): DailyLog {
+export function addWorkoutToDate(
+  userId: string,
+  logDate: string,
+  workout: Omit<WorkoutEntry, 'id' | 'logged_at'>,
+): DailyLog {
   const existing = getDailyLogForDate(userId, logDate);
   const nextWorkouts: WorkoutEntry[] = [
     ...(existing?.workouts ?? []),
@@ -402,31 +370,42 @@ export function addWorkoutToDate(userId: string, logDate: string, workout: Omit<
   return upsertDailyLog(userId, logDate, { workouts: nextWorkouts });
 }
 
-// ---- Demo Account Seeder ----
+// ---- Portfolio Demo Sandbox (clearly labelled, local-only, no fake auth) ----
 
-export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
-  const demoEmail = 'alex@saveyourlife.local';
-  const demoPhone = '+15550199999';
-  const users = readJson<StoredUser[]>(KEYS.USERS, []);
-  let demoUser = users.find((u) => u.email === demoEmail);
+export const DEMO_USER_ID = 'usr_demo_alex';
 
-  if (!demoUser) {
-    const salt = randomHex(12);
-    const passwordHash = await hashPassword('DemoPass123!', salt);
-    demoUser = {
-      id: 'usr_demo_alex',
-      email: demoEmail,
-      phone: demoPhone,
-      fullName: 'Alex Rivera',
-      salt,
-      passwordHash,
-      createdAt: new Date().toISOString(),
-    };
-    users.push(demoUser);
-    writeJson(KEYS.USERS, users);
+function isDemoMarker(v: unknown): v is { active: true; userId: string } {
+  return isPlainRecord(v) && v.active === true && v.userId === DEMO_USER_ID;
+}
+
+export function getDemoPortfolioSession(): AppSession | null {
+  const marker = readValidatedJson<{ active: true; userId: string } | null>(
+    KEYS.DEMO_SESSION,
+    null,
+    (v): v is { active: true; userId: string } | null => v === null || isDemoMarker(v),
+  );
+  if (!marker) return null;
+  return {
+    userId: DEMO_USER_ID,
+    email: 'demo@saveyourlife.portfolio',
+    phone: null,
+    fullName: 'Alex Rivera (Demo)',
+    emailVerified: false,
+    phoneVerified: false,
+    isDemo: true,
+  };
+}
+
+export function clearDemoPortfolioSession(): void {
+  try {
+    localStorage.removeItem(KEYS.DEMO_SESSION);
+  } catch {
+    // ignore
   }
+}
 
-  const existingProfile = getProfile(demoUser.id);
+export function activateDemoPortfolioSession(): AppSession {
+  const existingProfile = getProfile(DEMO_USER_ID);
   if (!existingProfile) {
     const targets = computeTargets({
       sex: 'male',
@@ -439,10 +418,10 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
     });
 
     upsertProfile({
-      id: demoUser.id,
-      email: demoUser.email,
-      phone: demoUser.phone,
-      full_name: 'Alex Rivera',
+      id: DEMO_USER_ID,
+      email: 'demo@saveyourlife.portfolio',
+      phone: null,
+      full_name: 'Alex Rivera (Demo)',
       track_type: 'gym',
       goal: 'lose',
       sex: 'male',
@@ -457,8 +436,7 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
       updated_at: new Date().toISOString(),
     });
 
-    // Seed 7 days of realistic activity + meals
-    const existingLogs = getDailyLogs(demoUser.id);
+    const existingLogs = getDailyLogs(DEMO_USER_ID);
     if (existingLogs.length === 0) {
       const sampleSteps = [7400, 9600, 8200, 10800, 6900, 9900, 6450];
       const sampleWeights = [75.4, 75.2, null, 75.0, 74.8, null, 74.5];
@@ -468,7 +446,7 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
       for (let i = 6; i >= 0; i--) {
         const dayStr = format(subDays(new Date(), i), 'yyyy-MM-dd');
         const idx = 6 - i;
-        upsertDailyLog(demoUser.id, dayStr, {
+        upsertDailyLog(DEMO_USER_ID, dayStr, {
           steps: sampleSteps[idx],
           weight_kg: sampleWeights[idx],
           water_ml: sampleWater[idx],
@@ -488,10 +466,9 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
               : [],
         });
 
-        // Meals for each past day
         if (i > 0) {
           addMeal({
-            user_id: demoUser.id,
+            user_id: DEMO_USER_ID,
             name: 'Rolled oats with milk & almonds',
             brand: 'Whole food',
             barcode: null,
@@ -510,7 +487,7 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
             logged_at: `${dayStr}T08:45:00`,
           });
           addMeal({
-            user_id: demoUser.id,
+            user_id: DEMO_USER_ID,
             name: 'Dal, 2 whole-wheat rotis & paneer',
             brand: 'Home cooked',
             barcode: null,
@@ -529,7 +506,7 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
             logged_at: `${dayStr}T13:15:00`,
           });
           addMeal({
-            user_id: demoUser.id,
+            user_id: DEMO_USER_ID,
             name: 'Grilled chicken bowl with rice',
             brand: 'Home cooked',
             barcode: null,
@@ -550,10 +527,9 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
         }
       }
 
-      // Today's initial meals
       const todayStr = format(new Date(), 'yyyy-MM-dd');
       addMeal({
-        user_id: demoUser.id,
+        user_id: DEMO_USER_ID,
         name: 'Greek yogurt & oats bowl',
         brand: 'Whole food',
         barcode: null,
@@ -572,7 +548,7 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
         logged_at: `${todayStr}T08:30:00`,
       });
       addMeal({
-        user_id: demoUser.id,
+        user_id: DEMO_USER_ID,
         name: 'Tandoori chicken & brown rice',
         brand: 'Home cooked',
         barcode: null,
@@ -593,12 +569,6 @@ export async function loginOrSeedDemoAccount(): Promise<LocalSession> {
     }
   }
 
-  const session: LocalSession = {
-    userId: demoUser.id,
-    email: demoUser.email,
-    phone: demoUser.phone,
-    signedInAt: new Date().toISOString(),
-  };
-  writeJson(KEYS.SESSION, session);
-  return session;
+  writeJson(KEYS.DEMO_SESSION, { active: true, userId: DEMO_USER_ID });
+  return getDemoPortfolioSession()!;
 }
