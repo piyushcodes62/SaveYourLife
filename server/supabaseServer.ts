@@ -1,4 +1,4 @@
-// Server-side Supabase GoTrue client (REST-based for deterministic error/token handling & testability).
+// Server-side Supabase Auth + PostgREST client helpers.
 
 export interface SupabaseUser {
   id: string;
@@ -106,6 +106,69 @@ export async function callSupabaseAuth<T>(
       status: 503,
       data: null,
       errorMessage: 'Authentication provider is currently unreachable. Verify your Supabase configuration.',
+      unreachable: true,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function callSupabaseRest<T>(
+  config: SupabaseConfig,
+  path: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    userJwt?: string;
+    useServiceRole?: boolean;
+    prefer?: string;
+  } = {},
+  fetchFn: FetchLike = fetch,
+): Promise<SupabaseCallResult<T>> {
+  const useSr = Boolean(options.useServiceRole && config.serviceRoleKey);
+  const apiKey = useSr ? config.serviceRoleKey! : config.anonKey;
+  const authBearer = useSr ? config.serviceRoleKey! : options.userJwt || config.anonKey;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      apikey: apiKey,
+      Authorization: `Bearer ${authBearer}`,
+    };
+    if (options.prefer) headers['Prefer'] = options.prefer;
+
+    const res = await fetchFn(`${config.url}/rest/v1${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      const rec = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      return {
+        ok: false,
+        status: res.status,
+        data: null,
+        errorMessage: (typeof rec?.message === 'string' && rec.message) || `Database request failed (${res.status})`,
+        errorCode: typeof rec?.code === 'string' ? rec.code : undefined,
+      };
+    }
+    return { ok: true, status: res.status, data: parsed as T };
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      errorMessage: 'Database service unreachable.',
       unreachable: true,
     };
   } finally {

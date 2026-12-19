@@ -32,6 +32,21 @@
   status = 200
 
 [[redirects]]
+  from = "/api/data"
+  to = "/.netlify/functions/data"
+  status = 200
+
+[[redirects]]
+  from = "/api/billing"
+  to = "/.netlify/functions/billing"
+  status = 200
+
+[[redirects]]
+  from = "/api/billing/*"
+  to = "/.netlify/functions/billing?action=:splat"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

@@ -1,11 +1,26 @@
 import { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
-  HeartPulse, Mail, Lock, User, Phone, Dumbbell, Salad, Eye, EyeOff,
-  Loader2, ArrowRight, ArrowLeft, ShieldCheck, KeyRound, CheckCircle2, Sparkles, AlertTriangle, Info,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Dumbbell,
+  Eye,
+  EyeOff,
+  HeartPulse,
+  Info,
+  KeyRound,
+  Lock,
+  Mail,
+  Phone,
+  Salad,
+  ShieldCheck,
+  Sparkles,
+  User,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import PrivacyModal from '@/components/PrivacyModal';
+import { Alert, Badge, BrandMark, Button, Field, Segmented } from '@/components/ui';
 
 type Mode = 'login' | 'register' | 'verify' | 'forgot';
 type ForgotStep = 'request' | 'reset';
@@ -13,9 +28,35 @@ type ForgotStep = 'request' | 'reset';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const E164_RE = /^\+[1-9]\d{7,14}$/;
 
-export default function Login({ onDone }: { onDone: () => void }) {
+const BRAND_POINTS = [
+  {
+    icon: Dumbbell,
+    title: 'Science-backed body targets',
+    text: 'Mifflin-St Jeor BMR, PAL TDEE, ISSN protein, IOM fiber, and WHO sugar and sodium caps computed for your body.',
+  },
+  {
+    icon: Salad,
+    title: 'Smart product instructions',
+    text: 'Every food search, barcode scan, and label photo gives clear prep, pairing, portion, and safety cards.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'Verified auth & local-first logs',
+    text: 'Server-managed email verification, HttpOnly sessions, rate-limited password recovery, and local-first health tracking when configured.',
+  },
+];
+
+export default function Login({
+  onDone,
+  initialMode = 'login',
+  onBackHome,
+}: {
+  onDone: () => void;
+  initialMode?: 'login' | 'register';
+  onBackHome?: () => void;
+}) {
   const { refreshSession, enterDemoMode, authConfigured } = useAuth();
-  const [mode, setMode] = useState<Mode>('login');
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -360,620 +401,722 @@ export default function Login({ onDone }: { onDone: () => void }) {
   };
 
   const strength = passwordStrength(mode === 'forgot' ? newPassword : password);
-  const inputCls =
-    'w-full bg-slate-50 border border-slate-200 rounded-xl pl-11 pr-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 transition';
+  const iconInputCls = 'field pl-10';
+  const eyeButtonCls =
+    'absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface3 hover:text-ink';
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-      {/* Left panel — bright editorial brand story */}
-      <div className="hidden lg:flex w-[45%] relative flex-col justify-between p-12 overflow-hidden bg-gradient-to-br from-white via-emerald-50/70 to-teal-50 border-r border-slate-200/80">
-        <div className="absolute -top-28 -left-28 w-96 h-96 rounded-full bg-emerald-200/35 blur-3xl" />
-        <div className="absolute bottom-0 right-0 w-80 h-80 rounded-full bg-teal-200/30 blur-3xl" />
+    <div className="flex min-h-screen bg-canvas text-ink">
+      {/* Brand story panel */}
+      <aside className="cosmic-band relative hidden w-[46%] shrink-0 flex-col justify-between overflow-hidden p-10 text-forest-ink lg:flex xl:p-12">
+        <div
+          className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full border border-forest-ink/10"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute -bottom-32 -left-20 h-96 w-96 rounded-full border border-forest-ink/10"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute bottom-24 right-10 h-40 w-40 rounded-full border border-forest-ink/10"
+          aria-hidden="true"
+        />
 
         <div className="relative flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-emerald-600 flex items-center justify-center shadow-sm">
-            <HeartPulse className="w-6 h-6 text-white" strokeWidth={2.3} />
-          </div>
+          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-forest-ink text-forest-deep">
+            <HeartPulse className="h-5 w-5" strokeWidth={2.4} aria-hidden="true" />
+          </span>
           <div>
-            <span className="text-2xl font-display font-bold tracking-tight text-slate-900">SaveYourLife</span>
-            <p className="text-xs text-emerald-700 font-semibold">Nutrition &amp; Habit Intelligence</p>
+            <p className="font-display text-xl font-extrabold tracking-tight text-forest-ink">SaveYourLife</p>
+            <p className="text-xs font-medium text-forest-ink/70">Everyday nutrition, made clear</p>
           </div>
         </div>
 
-        <div className="relative space-y-8">
-          <h1 className="text-5xl font-display font-extrabold leading-[1.08] tracking-tight text-slate-900">
-            Scan it.<br />
-            <span className="text-emerald-600">Understand it.</span><br />
-            Live healthier.
-          </h1>
-          <div className="space-y-4 max-w-md">
-            {[
-              {
-                icon: Dumbbell,
-                title: 'Science-backed body targets',
-                text: 'Mifflin-St Jeor BMR, PAL TDEE, ISSN protein, IOM fiber, and WHO sugar/sodium caps computed for your body.',
-              },
-              {
-                icon: Salad,
-                title: 'Smart product instructions',
-                text: 'Every food search, barcode scan, and label photo gives clear prep, pairing, portion, and safety cards.',
-              },
-              {
-                icon: ShieldCheck,
-                title: 'Verified auth & local-first logs',
-                text: 'Server-managed email verification, HttpOnly sessions, rate-limited password recovery, and local-first health tracking.',
-              },
-            ].map((f) => (
-              <div key={f.title} className="flex gap-4 bg-white/80 backdrop-blur border border-slate-200/70 rounded-2xl p-4 shadow-card">
-                <div className="shrink-0 w-10 h-10 rounded-xl bg-emerald-100 flex items-center justify-center">
-                  <f.icon className="w-5 h-5 text-emerald-700" />
-                </div>
+        <div className="relative my-8 space-y-8">
+          <div>
+            <span className="inline-flex items-center gap-2 rounded-full border border-forest-ink/20 bg-forest-ink/10 px-3 py-1.5 text-xs font-semibold text-forest-ink">
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              Calm, science-based wellness tracking
+            </span>
+            <p className="mt-5 font-display text-4xl font-extrabold leading-[1.08] tracking-tight text-forest-ink xl:text-5xl">
+              Scan it.
+              <br />
+              Understand it.
+              <br />
+              <span className="text-forest-ink/65">Live healthier.</span>
+            </p>
+            <p className="mt-4 max-w-md text-sm leading-relaxed text-forest-ink/80">
+              One quiet workspace for your meals, macros, water, steps, sleep, and everyday wellness habits.
+            </p>
+          </div>
+
+          <div className="max-w-lg space-y-3">
+            {BRAND_POINTS.map((point) => (
+              <div
+                key={point.title}
+                className="flex gap-3.5 rounded-2xl border border-forest-ink/10 bg-forest-ink/[0.06] p-4"
+              >
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-forest-ink/10 text-forest-ink">
+                  <point.icon className="h-5 w-5" aria-hidden="true" />
+                </span>
                 <div>
-                  <p className="font-bold text-sm text-slate-900">{f.title}</p>
-                  <p className="text-xs text-slate-600 leading-relaxed mt-0.5">{f.text}</p>
+                  <p className="text-sm font-bold text-forest-ink">{point.title}</p>
+                  <p className="mt-0.5 text-sm leading-relaxed text-forest-ink/75">{point.text}</p>
                 </div>
               </div>
             ))}
           </div>
         </div>
 
-        <p className="relative text-xs text-slate-500">
-          Portfolio showcase · Powered by Open Food Facts, USDA FoodData Central (when configured), and on-device Tesseract OCR.
-        </p>
-      </div>
+        <div className="relative space-y-1.5 text-xs leading-relaxed text-forest-ink/65">
+          <p>
+            Portfolio showcase · Powered by Open Food Facts, USDA FoodData Central (when configured), and on-device
+            Tesseract OCR.
+          </p>
+          <p>Informational wellness guidance only — not medical advice.</p>
+        </div>
+      </aside>
 
-      {/* Right panel — server-managed auth & demo sandbox */}
-      <div className="flex-1 flex items-center justify-center p-6">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
-          className="w-full max-w-md bg-white border border-slate-200/80 rounded-3xl p-7 sm:p-8 shadow-soft"
-        >
-          <div className="lg:hidden flex items-center gap-3 mb-6">
-            <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center">
-              <HeartPulse className="w-5 h-5 text-white" strokeWidth={2.3} />
-            </div>
-            <span className="text-xl font-display font-bold tracking-tight text-slate-900">SaveYourLife</span>
+      {/* Auth panel */}
+      <div className="flex min-h-screen min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between gap-3 px-4 py-4 sm:px-8">
+          <div className="flex items-center gap-2.5 lg:hidden">
+            <BrandMark className="h-8 w-8 rounded-lg" iconClassName="h-4 w-4" />
+            <span className="font-display text-base font-extrabold tracking-tight text-ink">SaveYourLife</span>
           </div>
-
-          {!authConfigured && (
-            <div className="mb-5 rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold">Live auth awaiting Supabase configuration</p>
-                <p className="mt-0.5 text-amber-800">
-                  Configure <code className="bg-white/80 px-1 rounded">SUPABASE_URL</code> and{' '}
-                  <code className="bg-white/80 px-1 rounded">SUPABASE_ANON_KEY</code> (see{' '}
-                  <code className="bg-white/80 px-1 rounded">AUTHENTICATION_SETUP.md</code>), or click{' '}
-                  <strong>Try Demo Profile</strong> below.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {(mode === 'login' || mode === 'register') && (
-            <div className="flex p-1 rounded-xl bg-slate-100 border border-slate-200/70 mb-6">
-              {(['login', 'register'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setMode(m);
-                    setError(null);
-                    setNotice(null);
-                    setUnverifiedEmail(null);
-                  }}
-                  className={`relative flex-1 py-2.5 text-sm font-semibold rounded-lg transition-colors ${
-                    mode === m ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  {mode === m && (
-                    <motion.span
-                      layoutId="auth-tab"
-                      className="absolute inset-0 rounded-lg bg-white shadow-sm"
-                      transition={{ type: 'spring', bounce: 0.2, duration: 0.45 }}
-                    />
-                  )}
-                  <span className="relative">{m === 'login' ? 'Sign in' : 'Create account'}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <AnimatePresence mode="wait">
-            {(mode === 'login' || mode === 'register') && (
-              <motion.form
-                key={mode}
-                initial={{ opacity: 0, x: mode === 'login' ? -12 : 12 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: mode === 'login' ? 12 : -12 }}
-                transition={{ duration: 0.2 }}
-                onSubmit={handleAuthSubmit}
-                className="space-y-4"
+          <p className="hidden text-xs font-bold uppercase tracking-[0.16em] text-muted lg:block">Account access</p>
+          <div className="flex items-center gap-2">
+            {onBackHome && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onBackHome}
+                leftIcon={<ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <div>
-                  <h2 className="text-2xl font-display font-bold text-slate-900">
-                    {mode === 'login' ? 'Welcome back' : 'Create your account'}
-                  </h2>
-                  <p className="text-sm text-slate-500 mt-1">
-                    {mode === 'login'
-                      ? 'Sign in with your verified email and password.'
-                      : 'We will send a verification link or code to confirm your email before activating login.'}
-                  </p>
+                Back to home
+              </Button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex flex-1 items-center justify-center px-4 pb-8 pt-2 sm:px-8">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3 }}
+            className="w-full max-w-[460px]"
+          >
+            <div className="rounded-3xl border border-line bg-surface p-5 shadow-soft sm:p-8">
+              {!authConfigured && (
+                <Alert tone="warning" title="Live auth awaits Supabase configuration" className="mb-5">
+                  Configure <code className="code-chip">SUPABASE_URL</code> and{' '}
+                  <code className="code-chip">SUPABASE_ANON_KEY</code> (see{' '}
+                  <code className="code-chip">AUTHENTICATION_SETUP.md</code>), or choose{' '}
+                  <strong className="font-semibold">Try Demo Profile</strong> below.
+                </Alert>
+              )}
+
+              {(mode === 'login' || mode === 'register') && (
+                <div className="mb-6">
+                  <Segmented<'login' | 'register'>
+                    ariaLabel="Authentication mode"
+                    value={mode}
+                    onChange={(next) => {
+                      setMode(next);
+                      setError(null);
+                      setNotice(null);
+                      setUnverifiedEmail(null);
+                    }}
+                    options={[
+                      { value: 'login', label: 'Sign in' },
+                      { value: 'register', label: 'Create account' },
+                    ]}
+                  />
                 </div>
+              )}
 
-                {mode === 'register' && (
-                  <label className="block">
-                    <span className="text-xs font-semibold text-slate-600">Full name</span>
-                    <div className="relative mt-1.5">
-                      <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                      <input
-                        type="text"
-                        required
-                        maxLength={80}
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="Alex Rivera"
-                        className={inputCls}
-                      />
+              <AnimatePresence mode="wait">
+                {(mode === 'login' || mode === 'register') && (
+                  <motion.form
+                    key={mode}
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.16 }}
+                    onSubmit={handleAuthSubmit}
+                    className="space-y-4"
+                  >
+                    <div>
+                      <h1 className="font-display text-2xl font-extrabold tracking-tight text-ink">
+                        {mode === 'login' ? 'Welcome back' : 'Create your account'}
+                      </h1>
+                      <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                        {mode === 'login'
+                          ? 'Sign in with your verified email and password.'
+                          : 'We will send a verification link or code to confirm your email before activating login.'}
+                      </p>
                     </div>
-                  </label>
-                )}
 
-                <label className="block">
-                  <span className="text-xs font-semibold text-slate-600">Email address</span>
-                  <div className="relative mt-1.5">
-                    <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      autoComplete="email"
-                      className={inputCls}
-                    />
-                  </div>
-                </label>
-
-                {mode === 'register' && (
-                  <label className="block">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-600">Phone number (optional)</span>
-                      <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                        SMS verification unavailable
-                      </span>
-                    </div>
-                    <div className="relative mt-1.5">
-                      <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                      <input
-                        type="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+919876543210 (E.164)"
-                        autoComplete="tel"
-                        className={inputCls}
-                      />
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Validated for country-code format only; SMS OTP verification is disabled because no SMS provider is configured.
-                    </p>
-                  </label>
-                )}
-
-                <label className="block">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-600">Password</span>
-                    {mode === 'login' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMode('forgot');
-                          resetForgotFlow();
-                          setForgotEmail(email);
-                        }}
-                        className="text-xs font-semibold text-emerald-600 hover:text-emerald-700"
-                      >
-                        Forgot password?
-                      </button>
+                    {mode === 'register' && (
+                      <Field label="Full name">
+                        <div className="relative">
+                          <User
+                            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="auth-full-name"
+                            type="text"
+                            required
+                            maxLength={80}
+                            autoComplete="name"
+                            value={fullName}
+                            onChange={(e) => setFullName(e.target.value)}
+                            placeholder="Alex Rivera"
+                            className={iconInputCls}
+                          />
+                        </div>
+                      </Field>
                     )}
-                  </div>
-                  <div className="relative mt-1.5">
-                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'register' ? 'Min 8 chars, letters + numbers' : 'Your password'}
-                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                      className={`${inputCls} pr-11`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                      tabIndex={-1}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  {mode === 'register' && password.length > 0 && (
-                    <div className="mt-2 space-y-1">
-                      <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all ${strength.bar}`}
-                          style={{ width: `${strength.pct}%` }}
+
+                    <Field label="Email address">
+                      <div className="relative">
+                        <Mail
+                          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                          aria-hidden="true"
                         />
-                      </div>
-                      <p className={`text-[11px] font-medium ${strength.textCls}`}>{strength.label}</p>
-                    </div>
-                  )}
-                </label>
-
-                {mode === 'register' && (
-                  <label className="block">
-                    <span className="text-xs font-semibold text-slate-600">Confirm password</span>
-                    <div className="relative mt-1.5">
-                      <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        value={confirmRegPassword}
-                        onChange={(e) => setConfirmRegPassword(e.target.value)}
-                        placeholder="Repeat password"
-                        autoComplete="new-password"
-                        className={inputCls}
-                      />
-                    </div>
-                  </label>
-                )}
-
-                {notice && (
-                  <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 font-medium">
-                    {notice}
-                  </p>
-                )}
-
-                {error && (
-                  <div className="text-sm rounded-xl px-3.5 py-2.5 bg-rose-50 text-rose-700 border border-rose-200 space-y-1.5">
-                    <p>{error}</p>
-                    {unverifiedEmail && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setVerifyEmailAddr(unverifiedEmail);
-                          setMode('verify');
-                          setError(null);
-                        }}
-                        className="text-xs font-bold underline text-rose-800"
-                      >
-                        Enter verification code or resend email →
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl transition shadow-sm"
-                >
-                  {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                  {mode === 'login' ? 'Sign in' : 'Create account'}
-                  {!busy && <ArrowRight className="w-4 h-4" />}
-                </button>
-
-                <div className="relative py-2">
-                  <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t border-slate-200" />
-                  </div>
-                  <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-white px-2.5 text-slate-400 font-semibold">or explore portfolio demo</span>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleDemoLogin}
-                  disabled={busy}
-                  className="w-full flex flex-col items-center justify-center gap-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold py-2.5 px-3 rounded-xl transition text-sm"
-                >
-                  <span className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4" /> Try Demo Profile (7 days pre-loaded)
-                  </span>
-                  <span className="text-[10px] font-normal text-emerald-700">
-                    Local browser portfolio sandbox · no server account required
-                  </span>
-                </button>
-              </motion.form>
-            )}
-
-            {mode === 'verify' && (
-              <motion.div
-                key="verify"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                className="space-y-4"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError(null);
-                    setNotice(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" /> Back to sign in
-                </button>
-
-                <div>
-                  <h2 className="text-2xl font-display font-bold text-slate-900 flex items-center gap-2">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600" /> Verify your email
-                  </h2>
-                  <p className="text-sm text-slate-500 mt-1">
-                    Click the verification link sent to your inbox, or enter the 6-digit verification code from the email.
-                  </p>
-                </div>
-
-                {notice && (
-                  <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 font-medium">
-                    {notice}
-                  </p>
-                )}
-
-                <form onSubmit={handleVerifyOtp} className="space-y-3">
-                  <label className="block">
-                    <span className="text-xs font-semibold text-slate-600">Registered email</span>
-                    <div className="relative mt-1.5">
-                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                      <input
-                        type="email"
-                        required
-                        value={verifyEmailAddr}
-                        onChange={(e) => setVerifyEmailAddr(e.target.value)}
-                        placeholder="you@example.com"
-                        className={inputCls}
-                      />
-                    </div>
-                  </label>
-
-                  <label className="block">
-                    <span className="text-xs font-semibold text-slate-600">6-digit email verification code</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={verifyOtp}
-                      onChange={(e) => setVerifyOtp(e.target.value.replace(/\D/g, ''))}
-                      placeholder="123456"
-                      className="mt-1.5 w-full text-center font-mono text-xl tracking-[0.4em] bg-slate-50 border border-slate-200 rounded-xl py-3 text-slate-900 focus:outline-none focus:bg-white focus:border-emerald-500"
-                    />
-                  </label>
-
-                  {error && (
-                    <p className="text-sm rounded-xl px-3.5 py-2.5 bg-rose-50 text-rose-700 border border-rose-200">{error}</p>
-                  )}
-
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={busy || resendSeconds > 0}
-                      onClick={() => void handleResendVerification()}
-                      className="px-4 py-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {resendSeconds > 0 ? `Resend (${resendSeconds}s)` : 'Resend email'}
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={busy || verifyOtp.length !== 6}
-                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-bold py-3 rounded-xl transition flex items-center justify-center gap-2"
-                    >
-                      {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                      Verify Email
-                    </button>
-                  </div>
-                </form>
-              </motion.div>
-            )}
-
-            {mode === 'forgot' && (
-              <motion.div
-                key="forgot"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                className="space-y-4"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    resetForgotFlow();
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" /> Back to sign in
-                </button>
-
-                <div>
-                  <h2 className="text-2xl font-display font-bold text-slate-900 flex items-center gap-2">
-                    <KeyRound className="w-5 h-5 text-emerald-600" /> Reset password
-                  </h2>
-                  <p className="text-sm text-slate-500 mt-1">
-                    {forgotStep === 'request'
-                      ? 'Request a time-limited password-reset link sent to your registered email.'
-                      : 'Choose a strong new password. Existing sessions will be signed out.'}
-                  </p>
-                </div>
-
-                {forgotStep === 'request' && (
-                  <form onSubmit={handleSendResetEmail} className="space-y-4">
-                    <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600 flex items-center justify-between">
-                      <span>SMS OTP reset</span>
-                      <span className="font-semibold text-amber-700">Unavailable (no SMS provider)</span>
-                    </div>
-
-                    <label className="block">
-                      <span className="text-xs font-semibold text-slate-600">Registered email address</span>
-                      <div className="relative mt-1.5">
-                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                         <input
+                          id="auth-email"
                           type="email"
                           required
-                          value={forgotEmail}
-                          onChange={(e) => setForgotEmail(e.target.value)}
+                          autoComplete="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
                           placeholder="you@example.com"
-                          className={inputCls}
+                          className={iconInputCls}
                         />
                       </div>
-                    </label>
+                    </Field>
 
-                    {notice && (
-                      <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 space-y-2">
-                        <p className="font-medium">{notice}</p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setForgotStep('reset');
-                            setError(null);
-                          }}
-                          className="font-bold underline text-emerald-900"
-                        >
-                          I have a 6-digit recovery code →
-                        </button>
+                    {mode === 'register' && (
+                      <Field
+                        label={
+                          <span className="flex flex-wrap items-center justify-between gap-2">
+                            <span>Phone number (optional)</span>
+                            <Badge tone="warning">SMS verification unavailable</Badge>
+                          </span>
+                        }
+                        hint="Validated for country-code format only (E.164, e.g. +919876543210). SMS OTP verification is disabled because no SMS provider is configured."
+                      >
+                        <div className="relative">
+                          <Phone
+                            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="auth-phone"
+                            type="tel"
+                            autoComplete="tel"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            placeholder="+919876543210"
+                            className={iconInputCls}
+                          />
+                        </div>
+                      </Field>
+                    )}
+
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label htmlFor="auth-password" className="field-label !mb-0">
+                          Password
+                        </label>
+                        {mode === 'login' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMode('forgot');
+                              resetForgotFlow();
+                              setForgotEmail(email);
+                            }}
+                            className="rounded-md text-xs font-semibold text-primary-text underline-offset-4 hover:underline"
+                          >
+                            Forgot password?
+                          </button>
+                        )}
                       </div>
-                    )}
-
-                    {error && (
-                      <p className="text-sm rounded-xl px-3.5 py-2.5 bg-rose-50 text-rose-700 border border-rose-200">{error}</p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={busy || resendSeconds > 0}
-                      className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl transition flex items-center justify-center gap-2"
-                    >
-                      {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                      {resendSeconds > 0 ? `Wait ${resendSeconds}s to resend` : 'Send Password Reset Email'}
-                    </button>
-                  </form>
-                )}
-
-                {forgotStep === 'reset' && (
-                  <form onSubmit={handleResetPassword} className="space-y-4">
-                    {notice && (
-                      <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 font-medium">
-                        {notice}
-                      </p>
-                    )}
-
-                    {!resetTokenHash && !resetAccessToken && (
-                      <>
-                        <label className="block">
-                          <span className="text-xs font-semibold text-slate-600">Registered email</span>
-                          <input
-                            type="email"
-                            required
-                            value={forgotEmail}
-                            onChange={(e) => setForgotEmail(e.target.value)}
-                            placeholder="you@example.com"
-                            className="mt-1.5 w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm"
-                          />
-                        </label>
-                        <label className="block">
-                          <span className="text-xs font-semibold text-slate-600">6-digit recovery code</span>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={6}
-                            required
-                            value={recoveryOtp}
-                            onChange={(e) => setRecoveryOtp(e.target.value.replace(/\D/g, ''))}
-                            placeholder="123456"
-                            className="mt-1.5 w-full text-center font-mono text-xl tracking-[0.4em] bg-slate-50 border border-slate-200 rounded-xl py-2.5 text-slate-900"
-                          />
-                        </label>
-                      </>
-                    )}
-
-                    <label className="block">
-                      <span className="text-xs font-semibold text-slate-600">New password</span>
-                      <div className="relative mt-1.5">
-                        <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                      <div className="relative">
+                        <Lock
+                          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                          aria-hidden="true"
+                        />
                         <input
+                          id="auth-password"
                           type={showPassword ? 'text' : 'password'}
                           required
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="Min 8 chars, letters + numbers"
-                          autoComplete="new-password"
-                          className={`${inputCls} pr-11`}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={mode === 'register' ? 'Min 8 characters, letters + numbers' : 'Your password'}
+                          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                          className="field pl-10 pr-11"
                         />
                         <button
                           type="button"
                           onClick={() => setShowPassword((v) => !v)}
-                          className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-                          tabIndex={-1}
+                          className={eyeButtonCls}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          aria-pressed={showPassword}
                         >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {showPassword ? (
+                            <EyeOff className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="h-4 w-4" aria-hidden="true" />
+                          )}
                         </button>
                       </div>
-                      {newPassword.length > 0 && (
-                        <p className={`text-[11px] font-medium mt-1 ${strength.textCls}`}>{strength.label}</p>
+                      {mode === 'register' && password.length > 0 && (
+                        <div className="mt-2 space-y-1.5" aria-live="polite">
+                          <div className="h-1.5 overflow-hidden rounded-full bg-surface3">
+                            <div
+                              className={`h-full rounded-full transition-all ${strength.bar}`}
+                              style={{ width: `${strength.pct}%` }}
+                            />
+                          </div>
+                          <p className={`text-xs font-medium ${strength.textCls}`}>{strength.label}</p>
+                        </div>
                       )}
-                    </label>
+                    </div>
 
-                    <label className="block">
-                      <span className="text-xs font-semibold text-slate-600">Confirm new password</span>
-                      <div className="relative mt-1.5">
-                        <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                        <input
-                          type={showPassword ? 'text' : 'password'}
-                          required
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          placeholder="Repeat password"
-                          autoComplete="new-password"
-                          className={inputCls}
-                        />
-                      </div>
-                    </label>
-
-                    {error && (
-                      <p className="text-sm rounded-xl px-3.5 py-2.5 bg-rose-50 text-rose-700 border border-rose-200">{error}</p>
+                    {mode === 'register' && (
+                      <Field label="Confirm password">
+                        <div className="relative">
+                          <Lock
+                            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="auth-confirm-password"
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            value={confirmRegPassword}
+                            onChange={(e) => setConfirmRegPassword(e.target.value)}
+                            placeholder="Repeat password"
+                            autoComplete="new-password"
+                            className={iconInputCls}
+                          />
+                        </div>
+                      </Field>
                     )}
 
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl transition flex items-center justify-center gap-2"
-                    >
-                      {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                      Update Password
-                    </button>
-                  </form>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
+                    {notice && <Alert tone="success">{notice}</Alert>}
 
-          <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-            <span>Portfolio / Demo App · Not medical advice</span>
-            <button
-              type="button"
-              onClick={() => setShowPrivacy(true)}
-              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
-            >
-              <Info className="w-3 h-3" /> Privacy Policy
-            </button>
-          </div>
-        </motion.div>
+                    {error && (
+                      <Alert tone="danger">
+                        <p>{error}</p>
+                        {unverifiedEmail && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVerifyEmailAddr(unverifiedEmail);
+                              setMode('verify');
+                              setError(null);
+                            }}
+                            className="mt-1.5 inline-flex items-center gap-1 rounded-md text-xs font-bold underline underline-offset-2 hover:no-underline"
+                          >
+                            Enter verification code or resend email
+                            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </Alert>
+                    )}
+
+                    <Button
+                      type="submit"
+                      size="lg"
+                      fullWidth
+                      loading={busy}
+                      rightIcon={!busy ? <ArrowRight className="h-4 w-4" aria-hidden="true" /> : undefined}
+                    >
+                      {mode === 'login' ? 'Sign in' : 'Create account'}
+                    </Button>
+
+                    <div className="relative py-1.5">
+                      <div className="absolute inset-0 flex items-center" aria-hidden="true">
+                        <div className="w-full border-t border-line" />
+                      </div>
+                      <div className="relative flex justify-center">
+                        <span className="bg-surface px-3 text-xs font-medium text-muted">
+                          or explore the portfolio demo
+                        </span>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="brandSoft"
+                      size="lg"
+                      fullWidth
+                      disabled={busy}
+                      onClick={handleDemoLogin}
+                      leftIcon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                      className="!h-auto !justify-start !whitespace-normal py-3 text-left"
+                    >
+                      <span className="flex min-w-0 flex-col items-start gap-1">
+                        <span className="text-sm font-bold">Try Demo Profile</span>
+                        <span className="text-xs font-medium leading-snug opacity-80">
+                          7 days pre-loaded · local browser sandbox, no account needed
+                        </span>
+                      </span>
+                    </Button>
+                  </motion.form>
+                )}
+
+                {mode === 'verify' && (
+                  <motion.div
+                    key="verify"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.16 }}
+                    className="space-y-5"
+                  >
+                    <div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="-ml-2"
+                        onClick={() => {
+                          setMode('login');
+                          setError(null);
+                          setNotice(null);
+                        }}
+                        leftIcon={<ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        Back to sign in
+                      </Button>
+                    </div>
+
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-primary-soft2 bg-primary-soft text-primary-text">
+                        <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <div>
+                        <h1 className="font-display text-2xl font-extrabold tracking-tight text-ink">
+                          Verify your email
+                        </h1>
+                        <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                          Click the verification link sent to your inbox, or enter the 6-digit verification code from
+                          the email.
+                        </p>
+                      </div>
+                    </div>
+
+                    {notice && <Alert tone="success">{notice}</Alert>}
+
+                    <form onSubmit={handleVerifyOtp} className="space-y-4">
+                      <Field label="Registered email">
+                        <div className="relative">
+                          <Mail
+                            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="verify-email"
+                            type="email"
+                            required
+                            autoComplete="email"
+                            value={verifyEmailAddr}
+                            onChange={(e) => setVerifyEmailAddr(e.target.value)}
+                            placeholder="you@example.com"
+                            className={iconInputCls}
+                          />
+                        </div>
+                      </Field>
+
+                      <div>
+                        <label htmlFor="verify-otp" className="field-label">
+                          6-digit verification code
+                        </label>
+                        <input
+                          id="verify-otp"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          required
+                          value={verifyOtp}
+                          onChange={(e) => setVerifyOtp(e.target.value.replace(/\D/g, ''))}
+                          placeholder="123456"
+                          className="field py-3 text-center font-mono text-xl font-semibold tracking-[0.35em] placeholder:text-faint"
+                        />
+                        <p className="field-hint">
+                          The code expires shortly. Request a new email if it does not arrive.
+                        </p>
+                      </div>
+
+                      {error && <Alert tone="danger">{error}</Alert>}
+
+                      <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => void handleResendVerification()}
+                          disabled={busy || resendSeconds > 0}
+                          className="w-full sm:w-auto sm:shrink-0"
+                        >
+                          {resendSeconds > 0 ? `Resend in ${resendSeconds}s` : 'Resend email'}
+                        </Button>
+                        <Button
+                          type="submit"
+                          loading={busy}
+                          disabled={verifyOtp.length !== 6}
+                          rightIcon={
+                            verifyOtp.length === 6 && !busy ? (
+                              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                            ) : undefined
+                          }
+                          className="w-full sm:flex-1"
+                        >
+                          Verify email
+                        </Button>
+                      </div>
+                    </form>
+                  </motion.div>
+                )}
+
+                {mode === 'forgot' && (
+                  <motion.div
+                    key="forgot"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.16 }}
+                    className="space-y-5"
+                  >
+                    <div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="-ml-2"
+                        onClick={() => {
+                          setMode('login');
+                          resetForgotFlow();
+                        }}
+                        leftIcon={<ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        Back to sign in
+                      </Button>
+                    </div>
+
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-primary-soft2 bg-primary-soft text-primary-text">
+                        <KeyRound className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <div>
+                        <h1 className="font-display text-2xl font-extrabold tracking-tight text-ink">
+                          Reset password
+                        </h1>
+                        <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                          {forgotStep === 'request'
+                            ? 'Request a time-limited password-reset link sent to your registered email.'
+                            : 'Choose a strong new password. Existing sessions will be signed out.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {forgotStep === 'request' && (
+                      <form onSubmit={handleSendResetEmail} className="space-y-4">
+                        <div className="flex flex-col gap-1.5 rounded-2xl border border-line bg-surface2 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+                          <span className="flex items-center gap-2 text-xs font-medium text-ink2">
+                            <Phone className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                            SMS OTP reset
+                          </span>
+                          <Badge tone="warning" className="self-start sm:self-auto">
+                            Unavailable · no SMS provider
+                          </Badge>
+                        </div>
+
+                        <Field label="Registered email address">
+                          <div className="relative">
+                            <Mail
+                              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                              aria-hidden="true"
+                            />
+                            <input
+                              id="forgot-email"
+                              type="email"
+                              required
+                              autoComplete="email"
+                              value={forgotEmail}
+                              onChange={(e) => setForgotEmail(e.target.value)}
+                              placeholder="you@example.com"
+                              className={iconInputCls}
+                            />
+                          </div>
+                        </Field>
+
+                        {notice && (
+                          <Alert tone="info">
+                            <p>{notice}</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForgotStep('reset');
+                                setError(null);
+                                setRecoveryOtp('');
+                              }}
+                              className="mt-1.5 inline-flex items-center gap-1 rounded-md text-xs font-bold underline underline-offset-2 hover:no-underline"
+                            >
+                              I have a 6-digit recovery code
+                              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </Alert>
+                        )}
+
+                        {error && <Alert tone="danger">{error}</Alert>}
+
+                        <Button
+                          type="submit"
+                          size="lg"
+                          fullWidth
+                          loading={busy}
+                          disabled={busy || resendSeconds > 0}
+                        >
+                          {resendSeconds > 0 ? `Wait ${resendSeconds}s to resend` : 'Send reset email'}
+                        </Button>
+                      </form>
+                    )}
+
+                    {forgotStep === 'reset' && (
+                      <form onSubmit={handleResetPassword} className="space-y-4">
+                        {notice && <Alert tone="info">{notice}</Alert>}
+
+                        {!resetTokenHash && !resetAccessToken && (
+                          <>
+                            <Field label="Registered email">
+                              <input
+                                id="reset-email"
+                                type="email"
+                                required
+                                autoComplete="email"
+                                value={forgotEmail}
+                                onChange={(e) => setForgotEmail(e.target.value)}
+                                placeholder="you@example.com"
+                                className="field"
+                              />
+                            </Field>
+                            <div>
+                              <label htmlFor="reset-otp" className="field-label">
+                                6-digit recovery code
+                              </label>
+                              <input
+                                id="reset-otp"
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={6}
+                                required
+                                value={recoveryOtp}
+                                onChange={(e) => setRecoveryOtp(e.target.value.replace(/\D/g, ''))}
+                                placeholder="123456"
+                                className="field py-3 text-center font-mono text-xl font-semibold tracking-[0.35em] placeholder:text-faint"
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        <div>
+                          <label htmlFor="reset-new-password" className="field-label">
+                            New password
+                          </label>
+                          <div className="relative">
+                            <Lock
+                              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                              aria-hidden="true"
+                            />
+                            <input
+                              id="reset-new-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              value={newPassword}
+                              onChange={(e) => setNewPassword(e.target.value)}
+                              placeholder="Min 8 characters, letters + numbers"
+                              autoComplete="new-password"
+                              className="field pl-10 pr-11"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((v) => !v)}
+                              className={eyeButtonCls}
+                              aria-label={showPassword ? 'Hide new password' : 'Show new password'}
+                              aria-pressed={showPassword}
+                            >
+                              {showPassword ? (
+                                <EyeOff className="h-4 w-4" aria-hidden="true" />
+                              ) : (
+                                <Eye className="h-4 w-4" aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
+                          {newPassword.length > 0 && (
+                            <div className="mt-2 space-y-1.5" aria-live="polite">
+                              <div className="h-1.5 overflow-hidden rounded-full bg-surface3">
+                                <div
+                                  className={`h-full rounded-full transition-all ${strength.bar}`}
+                                  style={{ width: `${strength.pct}%` }}
+                                />
+                              </div>
+                              <p className={`text-xs font-medium ${strength.textCls}`}>{strength.label}</p>
+                            </div>
+                          )}
+                        </div>
+
+                        <Field label="Confirm new password">
+                          <div className="relative">
+                            <Lock
+                              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                              aria-hidden="true"
+                            />
+                            <input
+                              id="reset-confirm-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              value={confirmPassword}
+                              onChange={(e) => setConfirmPassword(e.target.value)}
+                              placeholder="Repeat new password"
+                              autoComplete="new-password"
+                              className={iconInputCls}
+                            />
+                          </div>
+                        </Field>
+
+                        {error && <Alert tone="danger">{error}</Alert>}
+
+                        <Button type="submit" size="lg" fullWidth loading={busy}>
+                          Update password
+                        </Button>
+                      </form>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </motion.div>
+        </main>
+
+        <footer className="flex flex-col items-center justify-between gap-2 px-4 pb-6 text-center text-xs text-muted sm:flex-row sm:px-8 sm:text-left">
+          <span>Portfolio / Demo App · Not medical advice</span>
+          <button
+            type="button"
+            onClick={() => setShowPrivacy(true)}
+            className="inline-flex items-center gap-1.5 rounded-md font-semibold text-primary-text underline-offset-4 hover:underline"
+          >
+            <Info className="h-3.5 w-3.5" aria-hidden="true" /> Privacy Policy
+          </button>
+        </footer>
       </div>
 
       <PrivacyModal open={showPrivacy} onClose={() => setShowPrivacy(false)} />
@@ -988,11 +1131,27 @@ function passwordStrength(pw: string) {
   if (/\d/.test(pw)) score++;
   if (/[^A-Za-z0-9]/.test(pw)) score++;
 
-  if (pw.length < 8) return { pct: 25, label: 'Too short (min 8 characters)', bar: 'bg-rose-500', textCls: 'text-rose-600' };
-  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
-    return { pct: 40, label: 'Include both letters and numbers', bar: 'bg-amber-500', textCls: 'text-amber-600' };
+  if (pw.length < 8) {
+    return { pct: 25, label: 'Too short (minimum 8 characters)', bar: 'bg-danger', textCls: 'text-danger-text' };
   }
-  if (score <= 2) return { pct: 60, label: 'Fair — add uppercase or symbols', bar: 'bg-amber-500', textCls: 'text-amber-600' };
-  if (score === 3) return { pct: 80, label: 'Good password', bar: 'bg-emerald-500', textCls: 'text-emerald-600' };
-  return { pct: 100, label: 'Strong password', bar: 'bg-emerald-600', textCls: 'text-emerald-700' };
+  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+    return {
+      pct: 40,
+      label: 'Include both letters and numbers',
+      bar: 'bg-warn',
+      textCls: 'text-warn-text',
+    };
+  }
+  if (score <= 2) {
+    return {
+      pct: 60,
+      label: 'Fair — add uppercase letters or symbols',
+      bar: 'bg-warn',
+      textCls: 'text-warn-text',
+    };
+  }
+  if (score === 3) {
+    return { pct: 80, label: 'Good password', bar: 'bg-success', textCls: 'text-success-text' };
+  }
+  return { pct: 100, label: 'Strong password', bar: 'bg-primary', textCls: 'text-primary-text' };
 }

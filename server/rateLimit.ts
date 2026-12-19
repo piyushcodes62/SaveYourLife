@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
 // Server-side Rate Limiter & Temporary Lockout Engine
 // Backends (selected automatically in priority order):
 //   1. Upstash Redis REST API (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN)
-//   2. Supabase Postgres RPC (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)
+//   2. Supabase Postgres RPC (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY -> check_rate_limit)
 //   3. Process-memory sliding window + lockout map (dev, single-instance, tests)
 // ---------------------------------------------------------------------------
 
@@ -170,6 +170,8 @@ class UpstashRedisStore implements RateLimitStore {
   }
 
   private async exec(commands: (string | number)[][]): Promise<unknown[] | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     try {
       const res = await fetch(`${this.url}/pipeline`, {
         method: 'POST',
@@ -178,12 +180,15 @@ class UpstashRedisStore implements RateLimitStore {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(commands),
+        signal: controller.signal,
       });
       if (!res.ok) return null;
       const json = (await res.json()) as { result?: unknown }[];
       return json.map((item) => item.result);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -276,11 +281,131 @@ class UpstashRedisStore implements RateLimitStore {
   }
 }
 
+class SupabasePgRateLimitStore implements RateLimitStore {
+  private url: string;
+  private serviceKey: string;
+  private fallback = new MemoryRateLimitStore();
+
+  constructor(url: string, serviceKey: string) {
+    this.url = url.replace(/\/$/, '');
+    this.serviceKey = serviceKey;
+  }
+
+  private async rpc<T>(fn: string, body: Record<string, unknown>): Promise<T[] | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(`${this.url}/rest/v1/rpc/${fn}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: this.serviceKey,
+          Authorization: `Bearer ${this.serviceKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const parsed: unknown = await res.json();
+      return Array.isArray(parsed) ? (parsed as T[]) : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async rpcLimit(key: string, windowSec: number, limit: number): Promise<RateLimitResult | null> {
+    const rows = await this.rpc<{ allowed?: boolean; retry_after_sec?: number; remaining?: number }>(
+      'check_rate_limit',
+      { p_key: key, p_window_sec: windowSec, p_limit: limit },
+    );
+    const row = rows?.[0];
+    if (!row || typeof row.allowed !== 'boolean') return null;
+    return {
+      allowed: row.allowed,
+      retryAfterSeconds: Number(row.retry_after_sec ?? 0),
+      remaining: Number(row.remaining ?? 0),
+      reason: row.allowed ? undefined : 'rate_limit',
+    };
+  }
+
+  async incrementWindow(key: string, windowSeconds: number, limit: number): Promise<RateLimitResult> {
+    const res = await this.rpcLimit(`rl:${key}`, windowSeconds, limit);
+    return res ?? this.fallback.incrementWindow(key, windowSeconds, limit);
+  }
+
+  async checkAndSetCooldown(key: string, cooldownSeconds: number): Promise<RateLimitResult> {
+    const res = await this.rpcLimit(`cd:${key}`, cooldownSeconds, 1);
+    if (!res) return this.fallback.checkAndSetCooldown(key, cooldownSeconds);
+    return res.allowed ? res : { ...res, reason: 'cooldown' };
+  }
+
+  async isLockedOut(key: string): Promise<RateLimitResult> {
+    const rows = await this.rpc<{ locked?: boolean; retry_after_sec?: number }>('check_lockout', {
+      p_key: `fl:${key}`,
+    });
+    const row = rows?.[0];
+    if (!row || typeof row.locked !== 'boolean') {
+      return this.fallback.isLockedOut(key);
+    }
+    if (row.locked) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Number(row.retry_after_sec ?? 1)),
+        remaining: 0,
+        reason: 'lockout',
+      };
+    }
+    return { allowed: true, retryAfterSeconds: 0, remaining: 1 };
+  }
+
+  async recordFailureAndCheckLockout(
+    key: string,
+    maxFailures: number,
+    windowSeconds: number,
+    lockoutSeconds: number,
+  ): Promise<RateLimitResult> {
+    const rows = await this.rpc<{ allowed?: boolean; retry_after_sec?: number; remaining?: number }>(
+      'record_auth_failure',
+      {
+        p_key: `fl:${key}`,
+        p_max_failures: maxFailures,
+        p_window_sec: windowSeconds,
+        p_lockout_sec: lockoutSeconds,
+      },
+    );
+    const row = rows?.[0];
+    if (!row || typeof row.allowed !== 'boolean') {
+      return this.fallback.recordFailureAndCheckLockout(key, maxFailures, windowSeconds, lockoutSeconds);
+    }
+    if (row.allowed) {
+      return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, Number(row.remaining ?? 0)) };
+    }
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Number(row.retry_after_sec ?? lockoutSeconds)),
+      remaining: 0,
+      reason: 'lockout',
+    };
+  }
+
+  async clearFailures(key: string): Promise<void> {
+    await this.rpc('clear_auth_lockout', { p_key: `fl:${key}` });
+    await this.fallback.clearFailures(key);
+  }
+}
+
 export function getRateLimitStore(): RateLimitStore {
   const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
   if (upstashUrl && upstashToken) {
     return new UpstashRedisStore(upstashUrl, upstashToken);
+  }
+  const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const supaSrKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (supaUrl && supaSrKey) {
+    return new SupabasePgRateLimitStore(supaUrl, supaSrKey);
   }
   const g = globalThis as Record<string, unknown>;
   if (!g[MEMORY_GLOBAL_KEY]) {
@@ -289,8 +414,17 @@ export function getRateLimitStore(): RateLimitStore {
   return g[MEMORY_GLOBAL_KEY] as RateLimitStore;
 }
 
+let processFallbackPepper: string | null = null;
+
 export function hashIdentifier(value: string): string {
-  const pepper = process.env.RATE_LIMIT_PEPPER || 'saveyourlife-rate-limit-v1';
+  const configured = process.env.RATE_LIMIT_PEPPER?.trim();
+  if (!configured && process.env.NODE_ENV === 'production') {
+    throw new Error('RATE_LIMIT_PEPPER must be configured in production.');
+  }
+  if (!configured && !processFallbackPepper) {
+    processFallbackPepper = randomBytes(32).toString('hex');
+  }
+  const pepper = configured || processFallbackPepper!;
   return createHash('sha256')
     .update(`${pepper}:${value.trim().toLowerCase()}`)
     .digest('hex')

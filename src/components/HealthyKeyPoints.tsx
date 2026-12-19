@@ -1,4 +1,5 @@
 import { HeartPulse, Droplets, Footprints, Moon, Salad, ShieldCheck, Clock, Sparkles } from 'lucide-react';
+import { Badge } from '@/components/ui';
 
 interface KeyPoint {
   icon: typeof Salad;
@@ -7,7 +8,7 @@ interface KeyPoint {
   lead: string;
   detail: string;
   tone: string;
-  badgeTone: string;
+  badgeTone: 'brand' | 'info' | 'warning' | 'violet' | 'neutral';
   borderTone: string;
 }
 
@@ -18,9 +19,9 @@ const KEY_POINTS: KeyPoint[] = [
     highlight: '25–35g Protein / Meal',
     lead: 'Build every main plate around lean protein + fiber',
     detail: 'keeps you full longer, protects muscle, and slows down blood-sugar spikes.',
-    tone: 'bg-emerald-100 text-emerald-700',
-    badgeTone: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-    borderTone: 'border-l-emerald-500',
+    tone: 'bg-primary-soft text-primary-text',
+    badgeTone: 'brand',
+    borderTone: 'border-l-primary',
   },
   {
     icon: ShieldCheck,
@@ -28,9 +29,9 @@ const KEY_POINTS: KeyPoint[] = [
     highlight: '<10% Sugar · <2,300mg Salt',
     lead: 'Avoid hidden added sugar, excess sodium, and trans fats',
     detail: '— ingredients are listed by weight, so the first three make up most of the packet.',
-    tone: 'bg-sky-100 text-sky-700',
-    badgeTone: 'bg-sky-100 text-sky-800 border-sky-200',
-    borderTone: 'border-l-sky-500',
+    tone: 'bg-info-soft text-info-text',
+    badgeTone: 'info',
+    borderTone: 'border-l-info',
   },
   {
     icon: Footprints,
@@ -38,9 +39,9 @@ const KEY_POINTS: KeyPoint[] = [
     highlight: '10–15 Min Post-Meal',
     lead: 'A light walk after lunch or dinner',
     detail: 'aids digestion, burns extra energy effortlessly, and smooths post-meal glucose.',
-    tone: 'bg-amber-100 text-amber-700',
-    badgeTone: 'bg-amber-100 text-amber-800 border-amber-200',
-    borderTone: 'border-l-amber-500',
+    tone: 'bg-warn-soft text-warn-text',
+    badgeTone: 'warning',
+    borderTone: 'border-l-warn',
   },
   {
     icon: Droplets,
@@ -48,9 +49,9 @@ const KEY_POINTS: KeyPoint[] = [
     highlight: '35 ml / kg Body Weight',
     lead: 'Drink water consistently across the day',
     detail: '— mild dehydration often mimics hunger and causes afternoon fatigue.',
-    tone: 'bg-cyan-100 text-cyan-700',
-    badgeTone: 'bg-cyan-100 text-cyan-800 border-cyan-200',
-    borderTone: 'border-l-cyan-500',
+    tone: 'bg-water-soft text-water',
+    badgeTone: 'info',
+    borderTone: 'border-l-water',
   },
   {
     icon: Moon,
@@ -58,9 +59,9 @@ const KEY_POINTS: KeyPoint[] = [
     highlight: '7–8 Hours Nightly',
     lead: 'Quality sleep regulates appetite hormones',
     detail: '(ghrelin & leptin), improves gym recovery, and reduces late-night sugar cravings.',
-    tone: 'bg-indigo-100 text-indigo-700',
-    badgeTone: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-    borderTone: 'border-l-indigo-500',
+    tone: 'bg-sleep-soft text-sleep',
+    badgeTone: 'violet',
+    borderTone: 'border-l-sleep',
   },
   {
     icon: Clock,
@@ -68,54 +69,49 @@ const KEY_POINTS: KeyPoint[] = [
     highlight: '80 / 20 Habit Rule',
     lead: 'Eat whole foods 80% of the time',
     detail: 'and enjoy treats guilt-free — long-term weekly trends matter far more than one meal.',
-    tone: 'bg-rose-100 text-rose-700',
-    badgeTone: 'bg-rose-100 text-rose-800 border-rose-200',
-    borderTone: 'border-l-rose-500',
+    tone: 'bg-danger-soft text-danger-text',
+    badgeTone: 'neutral',
+    borderTone: 'border-l-fat',
   },
 ];
 
 export default function HealthyKeyPoints({ compact = false }: { compact?: boolean }) {
   return (
-    <section className="bg-white border border-slate-200/80 rounded-3xl p-6 shadow-card space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-            <HeartPulse className="w-4 h-4" />
+    <section className="card space-y-5 p-5 sm:p-6" aria-labelledby="healthy-key-points-heading">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-ink shadow-card">
+            <HeartPulse className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="font-bold text-slate-900 text-base">Key Points to Stay Healthy</h2>
-            <p className="text-xs text-slate-500">Highlighted daily habits backed by nutrition & clinical science</p>
+            <h2 id="healthy-key-points-heading" className="font-display text-base font-extrabold text-ink">
+              Key Points to Stay Healthy
+            </h2>
+            <p className="mt-0.5 text-xs text-muted">Highlighted daily habits backed by nutrition &amp; clinical science</p>
           </div>
         </div>
-        <span className="self-start sm:self-auto inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
-          <Sparkles className="w-3 h-3" /> 6 Core Pillars
-        </span>
+        <Badge tone="brand" className="self-start sm:self-auto">
+          <Sparkles className="h-3 w-3" /> 6 Core Pillars
+        </Badge>
       </div>
 
       <div className={`grid gap-3 ${compact ? 'sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-3'}`}>
         {KEY_POINTS.map((pt) => (
-          <div
+          <article
             key={pt.title}
-            className={`rounded-2xl border border-slate-200/80 border-l-4 ${pt.borderTone} bg-slate-50/60 p-4 space-y-2`}
+            className={`space-y-2.5 rounded-2xl border border-line border-l-4 bg-surface2/60 p-4 ${pt.borderTone}`}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${pt.tone}`}>
-                  <pt.icon className="w-3.5 h-3.5" />
-                </span>
-                <h3 className="font-bold text-sm text-slate-900 leading-snug">{pt.title}</h3>
-              </div>
+            <div className="flex items-center gap-2.5">
+              <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${pt.tone}`}>
+                <pt.icon className="h-4 w-4" />
+              </span>
+              <h3 className="text-sm font-bold leading-snug text-ink">{pt.title}</h3>
             </div>
-            <span className={`inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${pt.badgeTone}`}>
-              {pt.highlight}
-            </span>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              <mark className="bg-emerald-100/75 text-slate-900 font-semibold px-1 py-0.5 rounded">
-                {pt.lead}
-              </mark>{' '}
-              {pt.detail}
+            <Badge tone={pt.badgeTone}>{pt.highlight}</Badge>
+            <p className="text-xs leading-relaxed text-ink2">
+              <strong className="font-semibold text-ink">{pt.lead}</strong> {pt.detail}
             </p>
-          </div>
+          </article>
         ))}
       </div>
     </section>

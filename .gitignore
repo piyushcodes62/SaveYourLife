@@ -10,8 +10,6 @@ node_modules
 dist
 dist-ssr
 *.local
-.vercel
-.netlify
 
 .vscode/*
 !.vscode/extensions.json
@@ -23,3 +21,7 @@ dist-ssr
 *.sln
 *.sw?
 .env
+.env.local
+.env.*.local
+.vercel
+.netlify

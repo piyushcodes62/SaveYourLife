@@ -1,6 +1,20 @@
-import { isSameOriginRequest, jsonResponse, type NormalizedRequest, type NormalizedResponse } from './http.ts';
+import {
+  isSameOriginRequest,
+  jsonResponse,
+  parseCookies,
+  type NormalizedRequest,
+  type NormalizedResponse,
+} from './http.ts';
 import { AUTH_POLICIES, getRateLimitStore, type RateLimitStore } from './rateLimit.ts';
-import type { FetchLike } from './supabaseServer.ts';
+import {
+  callSupabaseAuth,
+  callSupabaseRest,
+  getSupabaseConfig,
+  type FetchLike,
+  type SupabaseConfig,
+  type SupabaseUser,
+} from './supabaseServer.ts';
+import { resolveUserEntitlements } from './entitlements.ts';
 import { stripControlChars } from './validation.ts';
 
 interface CoachMessageInput {
@@ -9,6 +23,9 @@ interface CoachMessageInput {
 }
 
 interface CoachContextInput {
+  aiConsent?: boolean;
+  dietaryPreference?: string;
+  allergies?: string[];
   trackType?: string;
   goal?: string;
   calorieGoal?: number;
@@ -28,7 +45,41 @@ function num(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100000, v)) : fallback;
 }
 
+function sanitizeTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((v): v is string => typeof v === 'string')
+    .map((s) => stripControlChars(s).trim().slice(0, 40))
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
 function buildSystemPrompt(ctx: CoachContextInput): string {
+  const consent = Boolean(ctx.aiConsent);
+  const diet = typeof ctx.dietaryPreference === 'string' ? ctx.dietaryPreference.slice(0, 24) : 'none';
+  const allergies = sanitizeTags(ctx.allergies);
+
+  const lines = [
+    'You are SaveYourLife Coach, an informational personal nutrition and habit wellness guide.',
+    'Keep answers warm, practical, and concise (under 180 words).',
+    'IMPORTANT: Clearly note when appropriate that guidance is informational and NOT medical advice. Never diagnose illness, prescribe medication, or recommend extreme calorie restriction.',
+  ];
+
+  if (diet !== 'none' || allergies.length > 0) {
+    lines.push(
+      `CRITICAL DIETARY SAFETY: Dietary preference = ${diet}. Allergies/avoid strictly = ${
+        allergies.length ? allergies.join(', ') : 'none'
+      }. NEVER suggest any food containing these allergens or violating the dietary preference.`,
+    );
+  }
+
+  if (!consent) {
+    lines.push(
+      'User has not enabled personalized meal-log sharing with the AI Coach. Provide general, safe wellness guidance without referencing private meal logs.',
+    );
+    return lines.join('\n\n');
+  }
+
   const today = ctx.today ?? {};
   const meals = Array.isArray(today.meals)
     ? today.meals
@@ -40,21 +91,74 @@ function buildSystemPrompt(ctx: CoachContextInput): string {
         .join('\n')
     : '- None logged yet';
 
-  return [
-    'You are SaveYourLife Coach, a practical personal wellness coach for nutrition, walking, strength training, meal planning, food labels, habits, and daily routines.',
-    'Keep answers warm, practical, and concise (under 180 words).',
-    'Never diagnose illness, prescribe medication, encourage dangerous restriction, or claim to provide medical advice.',
+  lines.push(
     `Profile: ${ctx.trackType === 'gym' ? 'gym/training focused' : 'daily wellness (non-gym)'}, goal ${String(ctx.goal || 'maintain').slice(0, 16)}.`,
     `Targets: ${num(ctx.calorieGoal, 2000)} kcal, ${num(ctx.stepGoal, 8000)} steps.`,
     `Today logged: ${num(today.calories)} kcal, ${num(today.protein)}g protein, ${num(today.carbs)}g carbs, ${num(today.fat)}g fat, ${num(today.steps)} steps, ${num(today.waterMl)} ml water.`,
     `Meals:\n${meals || '- None logged yet'}`,
-  ].join('\n\n');
+  );
+
+  return lines.join('\n\n');
+}
+
+async function getTodayAiUsageCount(
+  config: SupabaseConfig | null,
+  userId: string | null,
+  userJwt: string | undefined,
+  fetchFn: FetchLike,
+): Promise<number> {
+  if (!config || !userId || !userJwt) return 0;
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const res = await callSupabaseRest<{ id: string }[]>(
+    config,
+    `/ai_usage_logs?user_id=eq.${encodeURIComponent(userId)}&log_date=eq.${todayUtc}&select=id`,
+    { method: 'GET', userJwt, useServiceRole: Boolean(config.serviceRoleKey) },
+    fetchFn,
+  );
+  return res.ok && Array.isArray(res.data) ? res.data.length : 0;
+}
+
+async function recordAiUsage(
+  config: SupabaseConfig | null,
+  userId: string | null,
+  _userJwt: string | undefined,
+  mode: 'local' | 'groq',
+  promptTokens: number,
+  completionTokens: number,
+  fetchFn: FetchLike,
+): Promise<void> {
+  // Usage rows are server-authoritative: writes require the service role.
+  if (!config || !userId || !config.serviceRoleKey) return;
+  const safePrompt = Math.max(0, Math.min(200000, Math.round(Number.isFinite(promptTokens) ? promptTokens : 0)));
+  const safeCompletion = Math.max(0, Math.min(200000, Math.round(Number.isFinite(completionTokens) ? completionTokens : 0)));
+  // Approximate llama-3.1-8b-instant blended rate (~$0.05 / $0.08 per 1M tokens)
+  const estimatedCostUsd = Number(
+    Math.min(10, (safePrompt * 0.00000005) + (safeCompletion * 0.00000008)).toFixed(6),
+  );
+  await callSupabaseRest(
+    config,
+    '/ai_usage_logs',
+    {
+      method: 'POST',
+      useServiceRole: true,
+      body: {
+        user_id: userId,
+        log_date: new Date().toISOString().slice(0, 10),
+        mode,
+        prompt_tokens: safePrompt,
+        completion_tokens: safeCompletion,
+        estimated_cost_usd: estimatedCostUsd,
+      },
+    },
+    fetchFn,
+  );
 }
 
 export interface CoachDeps {
   rateLimit?: RateLimitStore;
   fetchFn?: FetchLike;
   groqApiKey?: string;
+  config?: SupabaseConfig | null;
 }
 
 export async function handleCoachRequest(
@@ -66,15 +170,39 @@ export async function handleCoachRequest(
   }
 
   const groqKey = (deps.groqApiKey ?? process.env.GROQ_API_KEY ?? '').trim();
+  const config = deps.config !== undefined ? deps.config : getSupabaseConfig();
+  const fetchFn = deps.fetchFn ?? fetch;
+  const store = deps.rateLimit ?? getRateLimitStore();
+
+  const cookies = parseCookies(req.headers['cookie']);
+  const userJwt = cookies['syl_at'];
+  let userId: string | null = null;
+  if (config && userJwt) {
+    const uRes = await callSupabaseAuth<SupabaseUser>(config, '/user', { method: 'GET', bearerToken: userJwt }, fetchFn);
+    if (uRes.ok && uRes.data?.id) userId = uRes.data.id;
+  }
+
+  const entitlements = await resolveUserEntitlements(config, userId, userJwt, fetchFn);
+  const dailyLimit = userId ? entitlements.limits.aiCoachDailyLimit : 3;
 
   if (req.method === 'GET') {
-    return jsonResponse(200, { liveAiEnabled: Boolean(groqKey) });
+    const used = await getTodayAiUsageCount(config, userId, userJwt, fetchFn);
+    return jsonResponse(200, {
+      liveAiEnabled: Boolean(groqKey),
+      plan: entitlements.plan,
+      quota: {
+        used,
+        limit: dailyLimit,
+        remaining: Math.max(0, dailyLimit - used),
+      },
+    });
   }
+
   if (req.method !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed.' });
   }
 
-  const store = deps.rateLimit ?? getRateLimitStore();
+  // Per-IP burst protection
   const rl = await store.incrementWindow(
     `coach:ip:${req.ip}`,
     AUTH_POLICIES.coach.ipWindowSec,
@@ -88,8 +216,35 @@ export async function handleCoachRequest(
     );
   }
 
-  if (!groqKey) {
-    return jsonResponse(200, { mode: 'local', liveAiEnabled: false, reply: null });
+  // Server-enforced daily AI quota (Free = 5/day, Pro = 50/day, Unauth/Demo = 3/day per IP)
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  let usedCount = 0;
+  if (userId) {
+    const dbCount = await getTodayAiUsageCount(config, userId, userJwt, fetchFn);
+    const quotaCheck = await store.incrementWindow(`coach:quota:${userId}:${todayUtc}`, 86400, dailyLimit);
+    usedCount = Math.max(dbCount, dailyLimit - quotaCheck.remaining);
+    if (!quotaCheck.allowed || dbCount >= dailyLimit) {
+      return jsonResponse(429, {
+        error:
+          entitlements.plan === 'free'
+            ? `Daily Free AI Coach limit (${dailyLimit}/day) reached. Upgrade to Pro for ${50}/day or try again tomorrow.`
+            : `Daily Pro AI Coach limit (${dailyLimit}/day) reached for today.`,
+        code: entitlements.plan === 'free' ? 'PRO_QUOTA_REACHED' : 'AI_QUOTA_REACHED',
+        plan: entitlements.plan,
+        quota: { used: dailyLimit, limit: dailyLimit, remaining: 0 },
+      });
+    }
+  } else {
+    const demoCheck = await store.incrementWindow(`coach:demo:${req.ip}:${todayUtc}`, 86400, dailyLimit);
+    usedCount = dailyLimit - demoCheck.remaining;
+    if (!demoCheck.allowed) {
+      return jsonResponse(429, {
+        error: 'Demo AI Coach daily preview limit reached. Sign in for your personal quota.',
+        code: 'DEMO_QUOTA_REACHED',
+        plan: 'free',
+        quota: { used: dailyLimit, limit: dailyLimit, remaining: 0 },
+      });
+    }
   }
 
   const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
@@ -108,7 +263,18 @@ export async function handleCoachRequest(
   }
 
   const ctx = body.context && typeof body.context === 'object' ? (body.context as CoachContextInput) : {};
-  const fetchFn = deps.fetchFn ?? fetch;
+
+  if (!groqKey) {
+    await recordAiUsage(config, userId, userJwt, 'local', 0, 0, fetchFn);
+    return jsonResponse(200, {
+      mode: 'local',
+      liveAiEnabled: false,
+      reply: null,
+      plan: entitlements.plan,
+      quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
+    });
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
 
@@ -129,16 +295,49 @@ export async function handleCoachRequest(
     });
 
     if (!res.ok) {
-      return jsonResponse(200, { mode: 'local', liveAiEnabled: true, reply: null });
+      await recordAiUsage(config, userId, userJwt, 'local', 0, 0, fetchFn);
+      return jsonResponse(200, {
+        mode: 'local',
+        liveAiEnabled: true,
+        reply: null,
+        plan: entitlements.plan,
+        quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
+      });
     }
-    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
     const reply = json.choices?.[0]?.message?.content?.trim();
     if (!reply) {
-      return jsonResponse(200, { mode: 'local', liveAiEnabled: true, reply: null });
+      return jsonResponse(200, {
+        mode: 'local',
+        liveAiEnabled: true,
+        reply: null,
+        plan: entitlements.plan,
+        quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
+      });
     }
-    return jsonResponse(200, { mode: 'groq', liveAiEnabled: true, reply });
+
+    const promptTokens = Number(json.usage?.prompt_tokens ?? 250);
+    const completionTokens = Number(json.usage?.completion_tokens ?? 120);
+    await recordAiUsage(config, userId, userJwt, 'groq', promptTokens, completionTokens, fetchFn);
+
+    return jsonResponse(200, {
+      mode: 'groq',
+      liveAiEnabled: true,
+      reply,
+      plan: entitlements.plan,
+      quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
+    });
   } catch {
-    return jsonResponse(200, { mode: 'local', liveAiEnabled: true, reply: null });
+    return jsonResponse(200, {
+      mode: 'local',
+      liveAiEnabled: true,
+      reply: null,
+      plan: entitlements.plan,
+      quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
+    });
   } finally {
     clearTimeout(timer);
   }

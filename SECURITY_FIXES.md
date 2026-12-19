@@ -1,54 +1,138 @@
 # SaveYourLife — Security Fixes Summary
 
-This document summarizes every security and functional fix implemented after the baseline audit (`1d006a2`).
+**Last Updated:** 2026-12-19  
+**Code State:** Working tree on top of `f14b1dc` (includes prior security work plus this hardening pass; uncommitted, not pushed or deployed)  
+**Verification:** `npm run typecheck` pass, `npm run lint` pass, `npm test` 19/19 pass, `npm run build` pass, `npm audit` 0 vulnerabilities. Live Supabase/Razorpay integrations were not available and remain **not live-tested**.
+
+This document lists the security and reliability fixes implemented in the current codebase, grouped by area.
+
+---
 
 ## 1. Real Server-Managed Authentication & Session Hardening
-- **Removed client-side fake authentication (`src/lib/storage.ts`, `src/lib/auth.tsx`)**:
-  - Eliminated `syl_users_v2`, `syl_session_v2`, `syl_otps_v2`, client-side SHA-256 + FNV-1a password hashing, and local user/OTP storage.
-  - Added automatic cleanup (`purgeLegacyUnsafeStorage()`) to purge legacy unsafe `localStorage` keys if present from older builds.
-- **Added server-side Auth BFF (`server/authHandlers.ts`, `api/auth.ts`, `netlify/functions/auth.ts`, `vite.config.ts`)**:
-  - Integrates with **Supabase Auth** (`@supabase/supabase-js` / GoTrue REST) for server-side password hashing, token validation, and session lifecycle.
-  - Sets **`HttpOnly; SameSite=Lax; Path=/`** cookies (`syl_at`, `syl_rt`, with `Secure` in HTTPS/production) so JWT tokens are never stored in `localStorage` or readable by client JS.
-  - Enforces same-origin checks (`isSameOriginRequest`) on state-changing `POST` requests.
-- **Preserved clearly labelled Portfolio Demo Mode (`src/lib/storage.ts`, `src/pages/Login.tsx`)**:
-  - Kept the 7-day pre-loaded **Try Demo Profile** as an explicit local-only browser sandbox (`isDemo: true`, no fake password hashing, no fake OTPs).
+- **Removed client-side fake authentication** (`src/lib/storage.ts`, `src/lib/AuthProvider.tsx`, `src/pages/Login.tsx`):
+  - Eliminated localStorage user/password/OTP records (`syl_users_v2`, `syl_session_v2`, `syl_otps_v2`), client-side SHA-256/FNV password hashing, and fake OTP display.
+  - Legacy unsafe keys from older builds are purged at startup via `purgeLegacyUnsafeStorage()`.
+- **Server-side Auth BFF** (`server/authHandlers.ts`, `api/auth.ts`, `netlify/functions/auth.ts`, Vite dev middleware):
+  - Proxies Supabase Auth (GoTrue) endpoints for registration, login, logout, session refresh, email verification, resend, forgot-password, and reset-password.
+  - Sets **`HttpOnly; SameSite=Lax; Path=/`** cookies (`syl_at`, `syl_rt`, with `Secure` on HTTPS) so JWTs are never stored in localStorage or exposed to client JS.
+  - Enforces same-origin checks (`isSameOriginRequest`) on state-changing requests.
+  - Supabase provider calls have a 9-second AbortController timeout (`server/supabaseServer.ts`).
+- **Demo mode preserved honestly**: "Try Demo Profile" is an explicit local-only sandbox (`isDemo: true`, 7-day preloaded data, no fake credentials, no server sync).
 
-## 2. Real Email Verification & Honest Phone Status
-- **Email verification (`server/authHandlers.ts`, `src/pages/Login.tsx`)**:
-  - Strict email syntax & domain validation on frontend and backend (`validateEmail`).
-  - Registration sends a real verification email via Supabase Auth (`/signup`) and **never** issues an active session before verification.
-  - Login explicitly rejects unverified accounts (`email_confirmed_at == null`) with HTTP `403` (`EMAIL_NOT_VERIFIED`).
-  - Supports real verification links (`?auth=verify` / `token_hash` / callback tokens) and 6-digit email OTP verification (`/verify`), without ever displaying OTPs in the UI or console.
+## 2. Email Verification, Password Reset & Phone Status
+- **Email verification** (`server/authHandlers.ts`, `src/pages/Login.tsx`):
+  - Registration sends a real Supabase verification email and **never** issues a session before verification.
+  - Login blocks unverified accounts (`403 EMAIL_NOT_VERIFIED`).
+  - Supports verification links (`token_hash`), callback tokens, and 6-digit email OTP entry; OTPs are never displayed in the UI or logs.
+- **Password reset**:
+  - `forgot-password` triggers a real Supabase recovery email with uniform anti-enumeration response.
+  - `reset-password` validates password policy, accepts a single-use `token_hash` or recovery OTP, updates the password, **invalidates all existing sessions via `/logout?scope=global`**, and clears auth cookies.
+  - Callback tokens/hashes are stripped from the address bar with `history.replaceState`.
 - **Phone verification (`server/validation.ts`, `src/pages/Login.tsx`, `src/App.tsx`)**:
-  - Validates optional phone numbers in E.164 format with country code (`+[country][number]`).
-  - Explicitly labels phone verification and SMS OTP recovery as **Unavailable (no SMS provider configured)** and sets `phoneVerified: false`.
+  - Optional phone numbers are validated in E.164 format (`+[country][number]`).
+  - SMS OTP is explicitly labelled **Unavailable (no SMS provider configured)** and `phoneVerified` is always `false`; no fake success.
 
-## 3. Server-Side Authentication Rate Limiting & Anti-Enumeration
-- **Server-side rate limiter (`server/rateLimit.ts`)**:
-  - Enforces per-IP limits, hashed email-identifier limits, 60-second cooldowns on email/OTP requests, and temporary 15-minute lockouts after 5 failed login or OTP/reset attempts.
-  - Covers `register`, `login`, `verify-email`, `resend-verification`, `forgot-password`, `reset-password`, `coach`, and `food`.
-  - Returns HTTP `429 Too Many Requests` with `Retry-After` headers.
-  - Supports persistent Upstash Redis (`UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`) across serverless instances, with process-memory fallback for single-instance/local dev.
-- **Account enumeration prevention**:
-  - `register`, `resend-verification`, and `forgot-password` return uniform non-enumerating messages; `login` returns generic `"Invalid email or password."`.
+## 3. Server-Side Rate Limiting, Lockouts & Anti-Enumeration
+- **Rate limiter** (`server/rateLimit.ts`):
+  - Backend priority: Upstash Redis REST → Supabase Postgres RPC → in-memory (global singleton for dev/single instance/tests). Upstash and Postgres calls use 3-second AbortController timeouts.
+  - Enforces per-IP windows, hashed-email identifier limits, 60-second cooldowns on register/resend/forgot, and 5-failure lockouts on login/OTP/reset.
+  - Returns HTTP `429` with `Retry-After`.
+  - **Pepper hardening:** `hashIdentifier()` now requires `RATE_LIMIT_PEPPER` when `NODE_ENV=production` (fails closed with explicit error), and uses a per-process random 32-byte fallback outside production instead of a hardcoded constant.
+  - **Distributed lockouts:** `SupabasePgRateLimitStore` now uses service-role-only RPCs `check_lockout`, `record_auth_failure`, and `clear_auth_lockout` (defined in `20261219130000_security_hardening.sql`) in addition to window/cooldown RPCs, instead of always using per-instance memory for lockouts.
+- **Trusted proxy IP extraction** (`server/http.ts`, `server/adapters.ts`):
+  - Forwarding headers are trusted only when the matching platform is detected (`NETLIFY=true` → `x-nf-client-connection-ip`; `VERCEL=1`/`VERCEL_ENV` → `x-real-ip`/`x-forwarded-for`) or when `TRUSTED_PROXY_IP_HEADER` explicitly names an allowed header. Local/Node requests use the socket `remoteAddress`.
+  - IP candidates are parsed/validated (IPv4/IPv6 forms), ignoring spoofed or malformed values.
+- **Anti-enumeration**:
+  - Login failures return generic `"Invalid email or password."`.
+  - `register`, `resend-verification`, and `forgot-password` return uniform messages.
+  - Duplicate-email (`user_already_exists` / provider message) and other provider 4xx registration errors are normalized to `201 verificationRequired` or a generic 400 — provider text is never forwarded.
 
-## 4. Complete Forgot-Password & Reset Flow
-- **End-to-end reset (`server/authHandlers.ts`, `src/pages/Login.tsx`)**:
-  - `POST /api/auth?action=forgot-password` triggers a real Supabase `/recover` email with a time-limited single-use link/OTP.
-  - Callback URL tokens/hashes are immediately stripped from the browser address bar via `window.history.replaceState`.
-  - `POST /api/auth?action=reset-password` validates password policy, exchanges the single-use `token_hash` or recovery OTP (rejecting expired/used/invalid tokens), updates the password, **invalidates all existing sessions (`/logout?scope=global`)**, and clears auth cookies.
+## 4. Third-Party API Key Protection
+- Removed API key inputs and localStorage persistence from the frontend.
+- **Groq AI Coach** (`server/coachHandler.ts`, `src/lib/coach.ts`): proxied via rate-limited `/api/coach` using server-only `GROQ_API_KEY`; gracefully returns local-coach mode when unset. Meal context is sent only when `ai_consent` is true. Daily quotas: 5/day Free, 50/day Pro, 3/day/IP for demo/unauthenticated.
+- **USDA FoodData Central** (`server/foodHandler.ts`, `src/lib/food.ts`): proxied via `/api/food` using server-only `USDA_API_KEY`; `DEMO_KEY` is rejected; gracefully disabled when unset, preserving Open Food Facts + local verified DB.
+- **Supabase Edge Function** (`supabase/config.toml`, `supabase/functions/coach/index.ts`): `verify_jwt = true`, requires bearer auth, and restricts CORS via `ALLOWED_ORIGIN`.
 
-## 5. Third-Party API Key Protection
-- **Removed `localStorage` API key inputs (`src/App.tsx`, `src/lib/storage.ts`)**.
-- **Groq AI Coach (`server/coachHandler.ts`, `src/lib/coach.ts`)**: Moved behind rate-limited server endpoint `/api/coach` using server-only `GROQ_API_KEY`; falls back gracefully to Smart Local Coach when unconfigured.
-- **USDA FoodData Central (`server/foodHandler.ts`, `src/lib/food.ts`)**: Removed frontend `DEMO_KEY` fallback; moved behind rate-limited & cached `/api/food` proxy using server-only `USDA_API_KEY`; disables USDA gracefully when unconfigured while preserving Open Food Facts and Local Verified DB.
-- **Hardened Supabase Edge Function (`supabase/config.toml`, `supabase/functions/coach/index.ts`)**: Enabled `verify_jwt = true`, restricted CORS via `ALLOWED_ORIGIN`, and rejected unauthenticated requests.
+## 5. Browser Storage, Offline Sync & Frontend Hardening
+- **Storage validation** (`src/lib/storage.ts`): prototype-pollution key stripping (`__proto__`, `constructor`, `prototype`), schema/bounds sanitizers (`sanitizeProfile`, `sanitizeMeal`, `sanitizeDailyLog`, etc.), corrupted JSON recovery.
+- **UUID meal IDs**: `addMeal()` now generates UUID v4 (`crypto.randomUUID()` with `getRandomValues` fallback) so local IDs are valid PostgreSQL `uuid` values.
+- **Persistent offline outbox** (`src/lib/sync.ts`, `src/lib/AuthProvider.tsx`, `src/App.tsx`):
+  - Writes to profile, meals, meal deletes, and daily logs are queued per user (`syl_sync_outbox_v1_<userId>`) and flushed sequentially with a 12s timeout.
+  - Deduplicates profile/daily-log ops, collapses pending add+delete pairs, drops permanent 4xx responses, retries network/auth/429/5xx with `online` listener + 15s retry timer.
+  - `bootstrapUserData(..., { preserveLocal })` avoids overwriting optimistic cache while items are pending; pending count exposed via `syl-sync-status` event and a UI banner with manual **Retry now**.
+  - Outbox is cleared on scoped user reset and full app reset.
+- **Reset semantics** (`src/App.tsx`, `src/lib/AuthProvider.tsx`): signed-in "Re-sync Local Cache" re-bootstraps from the server (no longer drops users to onboarding by re-reading empty cache); demo users can reset demo data. `refreshProfile()` now flushes/re-bootstraps from server for signed-in accounts.
+- **Account deletion UX**: requires server `200` + `authDeleted === true` before clearing local data; otherwise shows the server error and preserves local data.
+- **Reminders**: enabling checks/requests `Notification` permission and reports denial/unavailability; reminder check runs every 30s with per-day/minute dedupe; Settings discloses that reminders only fire while the app is open in a tab.
+- **Accessibility/routing**: `aria-current` on nav, dialog roles/labels for Settings/Pricing/Privacy, close-button `aria-label`s, and `popstate` handling for public routes.
+- **Input/URL hardening**: strict email/phone/password validation, `sanitizeImageUrl()` (`https:` only), OCR upload MIME/size limits, numeric bounds checks across Dashboard/Settings/Scanner/LabelCheck.
+- Removed inline `onload` handler from `index.html`; bound Vite dev/preview server to `127.0.0.1:5173` (`strictPort`).
 
-## 6. Browser Storage, Input & Frontend Hardening
-- **Storage validation (`src/lib/storage.ts`)**: Added `stripUnsafeKeys` (`__proto__`, `constructor`, `prototype` filtering), strict schema/bounds validators (`sanitizeProfile`, `sanitizeMeal`, `sanitizeDailyLog`), and **Settings → Reset / Delete Local Data** scoped strictly to `syl_*` keys.
-- **Frontend & Config (`src/pages/Scanner.tsx`, `src/pages/LabelCheck.tsx`, `src/pages/Dashboard.tsx`, `index.html`, `vite.config.ts`)**:
-  - Added `sanitizeImageUrl()` (`https:` only) for external product images.
-  - Added file size (10 MB) and MIME-type checks for OCR uploads, and numeric bounds checks in Dashboard/Settings/Scanner.
-  - Removed inline `onload` JS from `index.html` Google Fonts link.
-  - Bound Vite dev/preview server to `127.0.0.1` instead of `0.0.0.0`.
-- **HTTP Security Headers (`vercel.json`, `netlify.toml`)**: Added `Content-Security-Policy` (tuned for Tesseract OCR workers, Open Food Facts, and Google Fonts), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Strict-Transport-Security`.
+## 6. HTTP Security Headers & CSP
+- `vercel.json` and `netlify.toml` define `Content-Security-Policy` (tuned for Tesseract OCR workers/CDN, Open Food Facts images/APIs, Google Fonts, and `'wasm-unsafe-eval'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` (camera self only; microphone/geolocation/payment/usb disabled), and `Strict-Transport-Security` (1 year, includeSubDomains).
+
+## 7. Database RLS, Triggers & Schema Hardening
+- **SaaS schema** (`supabase/migrations/20261219120000_saas_freemium_schema.sql`):
+  - Added `profiles` columns (`dietary_preference`, `allergies`, `ai_consent`, `reminders_enabled`, `reminder_time`, `role`) with CHECK constraints.
+  - Created `saved_foods`, `subscriptions`, `payment_events`, `ai_usage_logs`, `analytics_events`, `auth_rate_limits`; enabled RLS on all.
+  - `subscriptions` is read-only for `authenticated` (own row); all writes require `service_role`.
+  - `payment_events`, `analytics_events`, `auth_rate_limits` have no client privileges; `analytics_events` admin read policy checks `profiles.role = 'admin'`.
+  - Added `check_rate_limit` SECURITY DEFINER RPC granted only to `service_role`.
+- **Security hardening migration** (`supabase/migrations/20261219130000_security_hardening.sql`):
+  - Recreates `prevent_profile_role_change()` with `BEFORE INSERT OR UPDATE` trigger: normalizes `role='user'` on INSERT and preserves `OLD.role` on UPDATE unless the caller is `service_role` (checked via both `request.jwt.claim.role` and `request.jwt.claims` JSON) or a direct superuser session.
+  - `ai_usage_logs`: CHECK bounds on tokens (0–200,000) and cost (0–10 USD); drops `insert_own_ai_usage` policy and revokes INSERT/UPDATE/DELETE from `authenticated` (SELECT remains owner-scoped).
+  - Adds `check_lockout`, `record_auth_failure`, `clear_auth_lockout` SECURITY DEFINER RPCs, revoked from PUBLIC/anon/authenticated and granted only to `service_role`.
+  - Adds length CHECKs on `saved_foods.brand` (≤100) and `safety_grade` (≤4).
+- **Status:** migrations are **not yet applied** to a live database; static review only.
+
+## 8. Billing & Subscription Hardening (`server/entitlements.ts`, `server/billingHandler.ts`)
+- `getPricingConfig().paymentsEnabled` now requires **all** of: `PAYMENTS_ENABLED=true`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, at least one of `RAZORPAY_MONTHLY_PLAN_ID` / `RAZORPAY_ANNUAL_PLAN_ID`, and `SUPABASE_SERVICE_ROLE_KEY`.
+- `create-checkout`: returns `503 PAYMENTS_NOT_ACTIVATED` while disabled; explicit `503 BILLING_NOT_CONFIGURED` when service role is missing; requires the plan ID for the selected cycle; 10s provider timeout (504 on timeout, 502 on provider error); never unlocks Pro.
+- `cancel`: gated on Razorpay key ID/secret + service role instead of `paymentsEnabled`, so existing subscribers can cancel auto-renewal even while new sales are paused; 10s timeout; updates local subscription to `cancelled`/`cancel_at_period_end`.
+- **Webhook** (`POST /api/billing?action=webhook`):
+  - HMAC-SHA256 verification with `timingSafeEqual`.
+  - Event ID uses `x-razorpay-event-id` when present, else `${eventType}:${sha256(rawBody).slice(0,48)}` (stable, collision-resistant; no `[object Object]` fallback).
+  - Reserves the event row **before** subscription mutation; a UNIQUE conflict (`409` / SQLSTATE `23505`) is treated as `200 { duplicate: true }`; non-conflict insert failures return `503` without updating subscriptions.
+  - If the subscription upsert fails, the inserted `payment_events` row is deleted and `503` is returned so the provider retries.
+  - For `subscription.activated` / `subscription.charged` / `payment.captured`, uses provider `current_end` (if numeric and in the future), otherwise `now + 30 days` (monthly) / `365 days` (annual). `subscription.cancelled` preserves provider `current_end` when future.
+- `evaluateSubscriptionRow()` now treats Pro as active **only** when `status === 'active'` with a parseable future `current_period_end` (or `cancelled` while still within a future period end). Manual Pro grants must set a future `current_period_end`.
+- Admin metrics `activeProSubscriptions` reuses `evaluateSubscriptionRow()` so it matches live entitlement evaluation.
+
+## 9. Data Endpoints Hardening (`server/dataHandler.ts`)
+- All `/api/data` resources require a valid authenticated, email-verified Supabase user (except rate-limited analytics ingestion); same-origin checks apply; per-user rate limit 90 requests/min.
+- **Bootstrap/export**: history window 14 vs 365 days by plan; saved foods returned up to 250; JSON export for all authenticated users includes profile, meals, daily logs, saved foods, and account email.
+- **Meals**: server-validated name/fields with bounds; optional client UUID validated, owner forced to authenticated user, idempotent upsert (`on_conflict=id` with merge-duplicates); DELETE requires valid UUID and filters by `id` + `user_id`.
+- **Saved foods (Pro)**: Free returns 403 `PRO_REQUIRED`; Pro POST counts existing rows and rejects at 250 (`SAVED_FOODS_LIMIT`); GET returns up to plan/250 items; DELETE requires UUID and returns 502 on provider failure.
+- **Daily logs**: upsert on `(user_id, log_date)` with bounded values and owner forced server-side.
+- **Meal planner & analytics report**: Pro-only `403 PRO_REQUIRED` for Free; meal planner respects dietary preference and allergens (`dairy`, `nut` labels).
+- **Analytics ingestion**: event names allowlisted; metadata allowlisted/sanitized (max 8 keys, enum checks, 40-char strings, numeric clamp, control chars stripped); user ID stored only as peppered hash; 30 events/min/IP; persisted via service role only.
+- **Account deletion**: confirmation text required (`DELETE MY ACCOUNT`); fails closed `503 ACCOUNT_DELETION_UNAVAILABLE` with no deletion when service role is missing; otherwise deletes Supabase Auth user via admin endpoint first (FK cascades), best-effort row cleanup, returns `authDeleted: true` and clears cookies; 503/502 on failures without claiming success.
+- **Admin metrics**: requires authenticated user whose `profiles.role = 'admin'`; reads analytics/subscriptions/AI cost via service role; returns aggregate counts/cost only.
+- **Account export/delete labels and UI** aligned with actual behavior.
+
+## 10. Auth & Third-Party Proxy Checks
+- Coach (`/api/coach`) and food (`/api/food`) enforce same-origin on state-changing calls, per-IP rate limits, input length limits/control-char stripping, bounded upstream timeouts, and graceful fallback when keys are absent.
+- `foodHandler` rejects `USDA_API_KEY=DEMO_KEY`.
+
+## 11. Dependency Security
+- At the start of this pass, `npm audit` reported **12 vulnerabilities** (1 high `brace-expansion`, 9 moderate, 2 low) in the dev toolchain.
+- Ran `npm audit fix`; verified `package-lock.json` updates and toolchain versions (`eslint@9.39.5`, `typescript-eslint@8.76.0`, `vite@7.3.8`, `typescript@5.6.3`, `postcss@8.5.30`).
+- Re-ran typecheck, lint, tests, build; `npm audit` and `npm audit --omit=dev` now report **0 vulnerabilities**.
+
+## 12. Verification & Remaining Work
+
+### Passed locally (2026-12-19)
+- `npm run typecheck` — 0 errors
+- `npm run lint` — 0 errors/warnings
+- `npm test` — 19/19 tests pass (`tests/security.test.ts`)
+- `npm run build` — successful production build
+- `npm audit` — 0 vulnerabilities
+
+### Implemented but NOT live-tested (requires external configuration)
+- Applying all four migrations to live Supabase and verifying RLS, role trigger, `ai_usage_logs` write denial, and lockout RPCs.
+- Live Supabase Auth email verification/reset delivery (custom SMTP, Redirect URLs).
+- Razorpay sandbox checkout/webhook/cancel/refund lifecycle (payments intentionally disabled until owner approval).
+- Upstash/Postgres shared rate-limit behavior across serverless instances.
+- Live Groq Coach and USDA proxy calls with real API keys.
+- Real-browser offline sync/outbox retry and full UI E2E flows (to be smoke-tested locally; see final report for results).
+- Legal review and production observability (see `SECURITY_AUDIT.md` §4).

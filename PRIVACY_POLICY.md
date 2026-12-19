@@ -1,51 +1,73 @@
 # SaveYourLife — Privacy Policy
 
-**Last Updated:** 2026-12-17  
-**Project Status:** Public Portfolio / Demonstration Application
+**Last Updated:** 2026-12-19
+**Status:** Engineering draft — must be reviewed by qualified legal counsel before commercial launch or enabling payments.
 
 ---
 
-## 1. Portfolio & Non-Medical Disclaimer
-SaveYourLife is an educational **portfolio and demonstration web application**. It is **not** a medical service, clinical tool, or substitute for professional healthcare, nutrition, or fitness advice. All calorie, macronutrient, hydration, BMI, and workout calculations are informational estimates based on published general equations (Mifflin-St Jeor, IOM, WHO/AHA, EFSA).
+## 1. Nature of the Service & Non-Medical Disclaimer
+SaveYourLife is an informational nutrition, habit, and wellness tracking web application. It is **not** a medical service, clinical tool, or substitute for professional healthcare, nutrition, or fitness advice. Calorie, macronutrient, hydration, BMI, and workout calculations are estimates based on published general equations (Mifflin-St Jeor, IOM, WHO/AHA, EFSA). Always consult a qualified professional before making medical or major dietary decisions.
 
 ---
 
-## 2. What Information the Application Collects & Stores Locally
-SaveYourLife uses a local-first architecture. The following data you enter (or explore in Demo Mode) is stored locally in your web browser's `localStorage`:
-- Profile preferences (display name, lifestyle track, goal, biological sex, age, height, weight, activity level, and computed daily targets)
-- Logged meals and nutrition breakdown (calories, protein, carbs, fat, fiber, sugar, sodium, grades)
-- Daily wellness logs (steps, water intake, weigh-ins, sleep hours, and workout entries)
-- Optional local Demo Portfolio Sandbox state (`syl_demo_session_v1`)
+## 2. Data We Store Locally in Your Browser
+SaveYourLife caches the following in your browser's `localStorage` (under `syl_*` keys):
+- Profile preferences and body metrics (display name, lifestyle track, goal, biological sex, age, height, weight, activity level, dietary preference, allergies, AI consent choice, reminder settings, computed daily targets).
+- Logged meals and nutrition breakdown (calories, macros, fiber/sugar/sodium, food safety grade/notes).
+- Daily wellness logs (steps, water intake, weight, sleep hours, workouts).
+- **Offline sync outbox** (`syl_sync_outbox_v1_<userId>`): when you are signed in, changes that could not yet reach the server are queued here and retried while the app is open, then cleared after successful sync.
+- Demo mode state (`syl_demo_session_v1`) if you use the local demo profile.
 
-> **Important Security Notice on Browser Storage:** Data stored in `localStorage` is **not encrypted** and is accessible to JavaScript running on the same browser origin. Do not store sensitive personal medical information on shared or public computers.
-
----
-
-## 3. Authentication & Account Information
-When live authentication is configured by the site operator:
-- Account registration, login, email verification, and password recovery are handled server-side through `/api/auth` backed by **Supabase Auth**.
-- Your email address, server-hashed password, and session tokens are managed by Supabase Auth; active session tokens are stored in `HttpOnly` browser cookies rather than `localStorage`.
-- **Phone numbers:** Optional E.164 phone numbers are validated for format only; SMS OTP verification is currently **unavailable** because no SMS provider is connected.
-- For server-side rate limiting, a one-way cryptographic hash (never plain-text password, and hashed email identifier) and client IP address are temporarily processed to enforce cooldowns and brute-force lockouts.
+> **Browser storage notice:** Data in `localStorage` is **not encrypted** and is readable by JavaScript running on the same origin. Avoid using shared or public devices for sensitive health information.
 
 ---
 
-## 4. External APIs & Third-Party Data Sharing
-- **Open Food Facts (`search.openfoodfacts.org`, `world.openfoodfacts.org`):** When you search for foods or scan barcodes, the search query or barcode digits are sent from your browser to Open Food Facts.
-- **USDA FoodData Central:** Only active if the operator configures a server-side `USDA_API_KEY`. Queries are proxied through `/api/food` without exposing keys in the browser.
-- **Groq AI Coach:** Only active if the operator configures a server-side `GROQ_API_KEY`. Your chat message and an anonymized daily nutrition/activity summary are sent through `/api/coach` to Groq. Otherwise, coaching runs 100% locally in your browser.
-- **Tesseract.js OCR:** Nutrition label images are processed locally on your device. OCR engine/language files are fetched from `cdn.jsdelivr.net` / `tessdata.projectnaptha.com`.
-- **Google Fonts:** Loads the Roboto font stylesheet from Google Fonts.
+## 3. Account & Cloud Data (When Live Authentication Is Configured)
+When the operator has configured Supabase:
+- Registration, sign-in, email verification, and password recovery are handled via the server-side BFF `/api/auth` backed by **Supabase Auth**. Your email address, hashed password, and session tokens are managed by Supabase; active session tokens are held in `HttpOnly` cookies (`syl_at`, `syl_rt`) not readable by browser JavaScript.
+- Your profile, logged meals, daily logs, and saved foods are stored in **Supabase PostgreSQL** with Row Level Security restricting each row to your authenticated user ID. Subscription entitlement records are server-managed and readable only by you.
+- **Optional phone number:** validated in E.164 format only; SMS OTP verification is currently **unavailable** (no SMS provider is connected), and `phoneVerified` is always false.
+- **Rate limiting & abuse prevention:** the server processes your IP address and a one-way keyed hash (using a server-side secret pepper) of your email identifier to enforce rate limits, cooldowns, and lockouts. IP addresses are obtained from the hosting platform's trusted proxy header (or the socket address); spoofed client headers are ignored.
+- **AI usage logs:** per-user daily request counts, token counts, and estimated cost are stored server-side for quota and cost control. Raw email/phone are not included.
+- **Payment records (if billing is later enabled):** payment provider events, subscription identifiers, status, and amounts in INR are stored server-side for entitlement and audit purposes. Card/UPI credentials are handled by the payment provider, not SaveYourLife.
 
 ---
 
-## 5. How to Reset or Delete Your Local Data
-You can delete all SaveYourLife local profile, meal, and activity records at any time from inside the app:
-1. Open **Settings** (sidebar or top bar).
-2. Click **Reset / Delete Local Data** and confirm.
-This removes only SaveYourLife's `syl_*` browser storage keys and leaves unrelated browser data untouched.
+## 4. Analytics
+Usage events are recorded server-side as low-cardinality event names with a **hashed user identifier** (never plain email/phone) and an allowlisted metadata object (keys such as `trackType`, `goal`, `cycle`, `source`, `plan`, `mode`, `entry`, `route`; enum values checked; free-text strings stripped of control characters and capped at 40 characters; unknown keys/objects dropped). Only administrators can read aggregate analytics, via a server-enforced admin role check.
 
 ---
 
-## 6. No Guarantees
-As a portfolio showcase, SaveYourLife is provided **"as is"** without warranties of uptime, data persistence across browser resets, nutritional database accuracy, or fitness/health outcomes.
+## 5. Cookies & Browser Notifications
+- **Cookies:** `syl_at` and `syl_rt` are `HttpOnly`, `SameSite=Lax` authentication cookies set by `/api/auth` (with `Secure` on HTTPS). There are no advertising or third-party tracking cookies.
+- **Notifications (optional):** If you enable daily reminders, the app requests browser notification permission and fires a reminder only **while SaveYourLife is open in a tab** (there is no background push service worker). You can disable reminders in Settings or revoke permission in your browser.
+
+---
+
+## 6. External Services & Data Sharing
+- **Open Food Facts** (`search.openfoodfacts.org`, `world.openfoodfacts.org`, `images.openfoodfacts.org`): your search query or scanned barcode is sent from your browser to retrieve product data and images.
+- **USDA FoodData Central:** only active if the operator configures a server-side `USDA_API_KEY`; queries are proxied through `/api/food`.
+- **Groq AI Coach:** only active if the operator configures a server-side `GROQ_API_KEY` and you have enabled `ai_consent`. Your chat message and an anonymized daily nutrition/activity summary are sent through `/api/coach` to Groq for a response. Without consent or key, coaching runs locally in your browser.
+- **Tesseract.js OCR:** nutrition label images are processed locally on your device; OCR engine and language data are downloaded from `cdn.jsdelivr.net` / `tessdata.projectnaptha.com`.
+- **Google Fonts:** the Roboto font stylesheet is loaded from Google Fonts.
+- **Supabase (Auth/PostgreSQL):** cloud account and tracking data described in §3 if configured by the operator.
+- **Razorpay:** if commercial billing is enabled, checkout and payment processing are handled by Razorpay.
+
+---
+
+## 7. Exporting, Resetting & Deleting Your Data
+From **Settings** (and **Progress**):
+1. **Export Data (JSON):** downloads your profile, meals, daily logs, saved foods, and account email.
+2. **Re-sync Local Cache (signed-in):** replaces the local cache with server-authoritative data (pending offline changes in the outbox are preserved and retried). **Demo mode:** Reset Demo Data clears demo/local `syl_*` keys.
+3. **Delete Account:** enter `DELETE MY ACCOUNT` to permanently delete your Supabase Auth user and associated records (cascaded by foreign keys). This requires the operator to have configured the server `SUPABASE_SERVICE_ROLE_KEY`; if not configured, the server refuses the request (no partial deletion or fake success) and your local data is kept.
+4. Clearing browser storage or using a different browser does not delete server-side records; use Delete Account for that.
+
+---
+
+## 8. Legal & Regulatory Notice (India DPDP Act 2023)
+Before commercial launch, have qualified legal counsel review this Privacy Policy, consent flows, grievance redressal contact details, retention schedules, and cross-border processing against India's Digital Personal Data Protection (DPDP) Act, 2023 and applicable consumer protection rules. Publish operator contact and grievance officer details before launch.
+
+---
+
+## 9. No Guarantees
+SaveYourLife is provided **"as is"** without warranties of uptime, data persistence across browser resets, nutritional database accuracy, or health outcomes.

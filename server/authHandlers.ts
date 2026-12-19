@@ -289,8 +289,25 @@ export async function handleAuthRequest(
       if (supaRes.status === 429) {
         return tooManyRequests(60, 'Rate limit exceeded by authentication provider. Please wait and try again.');
       }
+      const providerMsg = supaRes.errorMessage || '';
+      if (
+        supaRes.errorCode === 'user_already_exists' ||
+        supaRes.errorCode === 'email_exists' ||
+        /already\s+(been\s+)?(registered|exists)|user\s+already|duplicate/i.test(providerMsg)
+      ) {
+        // Never reveal whether an email is registered; return the same generic response.
+        return jsonResponse(201, {
+          ok: true,
+          verificationRequired: true,
+          email: emailCheck.value,
+          phoneProvided: Boolean(phoneCheck.value),
+          phoneVerified: false,
+          message:
+            'If this email is eligible, a verification link or code has been sent. Please verify your email before signing in.',
+        });
+      }
       if (supaRes.status >= 400 && supaRes.status < 500) {
-        return jsonResponse(400, { error: supaRes.errorMessage || 'Could not complete registration.' });
+        return jsonResponse(400, { error: 'Could not complete registration. Check your details and try again.' });
       }
       return jsonResponse(502, { error: 'Registration service error. Please try again.' });
     }

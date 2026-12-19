@@ -46,9 +46,12 @@ export async function runNodeHandler(
   }
 
   let body: unknown = req.body;
+  let rawBody: string | undefined;
   if (body === undefined && req.method !== 'GET' && req.method !== 'HEAD') {
     try {
-      body = await readNodeJsonBody(req);
+      const parsed = await readNodeJsonBody(req);
+      body = parsed.body;
+      rawBody = parsed.rawBody;
     } catch (err) {
       const msg = err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE'
         ? 'Request payload too large.'
@@ -65,6 +68,7 @@ export async function runNodeHandler(
     query,
     headers,
     body: body ?? {},
+    rawBody,
     ip: extractClientIp(headers, req.socket?.remoteAddress),
     origin: deriveRequestOrigin(headers, isSecure),
     isSecure,
@@ -100,17 +104,18 @@ export async function runWebHandler(
   const isSecure = urlObj.protocol === 'https:' || headers['x-forwarded-proto'] === 'https';
 
   let body: unknown = {};
+  let rawBody = '';
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    const text = await request.text();
-    if (text.length > 65536) {
+    rawBody = await request.text();
+    if (rawBody.length > 65536) {
       return new Response(JSON.stringify({ error: 'Request payload too large.' }), {
         status: 413,
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       });
     }
-    if (text) {
+    if (rawBody) {
       try {
-        body = JSON.parse(text);
+        body = JSON.parse(rawBody);
       } catch {
         return new Response(JSON.stringify({ error: 'Invalid JSON request body.' }), {
           status: 400,
@@ -126,6 +131,7 @@ export async function runWebHandler(
     query,
     headers,
     body,
+    rawBody,
     ip: extractClientIp(headers),
     origin: deriveRequestOrigin(headers, isSecure),
     isSecure,

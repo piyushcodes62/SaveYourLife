@@ -50,6 +50,30 @@ function tryFoodQuestionLookup(q: string): string | null {
   );
 }
 
+function hasAllergen(text: string, allergies: string[]): boolean {
+  const lower = text.toLowerCase();
+  return allergies.some((a) => {
+    const k = a.toLowerCase().trim();
+    if (!k) return false;
+    if (k === 'dairy' || k === 'milk' || k === 'lactose') {
+      return /\b(milk|curd|yogurt|paneer|cheese|whey|butter|ghee|lassi)\b/.test(lower);
+    }
+    if (k === 'nuts' || k === 'peanut' || k === 'peanuts') {
+      return /\b(peanut|almond|walnut|cashew|nut)\b/.test(lower);
+    }
+    if (k === 'gluten' || k === 'wheat') {
+      return /\b(wheat|roti|bread|toast|oats|noodle|maida|pasta)\b/.test(lower);
+    }
+    if (k === 'soy' || k === 'soya') {
+      return /\b(soy|soya|tofu|edamame)\b/.test(lower);
+    }
+    if (k === 'egg' || k === 'eggs') {
+      return /\b(egg|eggs|omelette)\b/.test(lower);
+    }
+    return lower.includes(k);
+  });
+}
+
 function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: CoachContext): string {
   const q = question.toLowerCase().trim();
   const targets = computeTargetsFromProfile(ctx.profile);
@@ -75,7 +99,13 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
 
   const isGym = ctx.profile?.track_type === 'gym';
   const goal = ctx.profile?.goal ?? 'maintain';
-  const vegOnly = detectVegetarianPreference([...history, { role: 'user', content: question }]);
+  const dietPref = ctx.profile?.dietary_preference ?? 'none';
+  const allergies = ctx.profile?.allergies ?? [];
+  const vegOnly =
+    dietPref === 'vegetarian' ||
+    dietPref === 'vegan' ||
+    dietPref === 'eggetarian' ||
+    detectVegetarianPreference([...history, { role: 'user', content: question }]);
   const mealNames = meals.map((m) => m.name);
 
   const lastAssistant = [...history].reverse().find((m) => m.role === 'assistant')?.content.toLowerCase() ?? '';
@@ -290,12 +320,23 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
       `• Whey scoop (30g) + 1 banana + 1 tbsp peanut butter smoothie (~310 kcal, 28g protein)`,
     ];
 
-    const picks = vegOnly ? vegOptions : [...mixedOptions.slice(0, 2), ...vegOptions.slice(0, 2)];
+    const rawPicks = vegOnly ? vegOptions : [...mixedOptions.slice(0, 2), ...vegOptions.slice(0, 2)];
+    const safePicks = rawPicks.filter((line) => !hasAllergen(line, allergies));
+    const picks =
+      safePicks.length > 0
+        ? safePicks
+        : [
+            '• Steamed rice or quinoa + sautéed vegetables + chickpeas or lentils (verify seasoning for your allergens)',
+            '• Fresh fruit bowl + roasted seeds (sunflower/pumpkin) tailored to your dietary preferences',
+          ];
     const header = needProtein
       ? `You have ${calRem} kcal and ${proteinRem}g protein remaining (aiming around ~${maxKcal} kcal for this meal):`
       : `You have ${calRem} kcal remaining today. Balanced picks around ~${maxKcal} kcal:`;
 
-    return `${header}\n${picks.join('\n')}\n\nWant purely vegetarian, high-fiber, or quick 5-minute options? Just ask.`;
+    const allergyNote = allergies.length
+      ? `\n\nFiltered for your listed allergies (${allergies.join(', ')}). Always verify food labels.`
+      : '';
+    return `${header}\n${picks.join('\n')}${allergyNote}\n\nInformational guidance only — not medical advice.`;
   }
 
   // 13. Protein, macros, fiber, sugar, sodium
@@ -420,17 +461,25 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
   );
 }
 
+export interface CoachQuotaInfo {
+  used: number;
+  limit: number;
+  remaining: number;
+  plan?: 'free' | 'pro';
+}
+
 export async function askCoach(
   question: string,
   history: CoachMessage[],
   ctx: CoachContext,
-): Promise<{ reply: string; mode: 'local' | 'groq' }> {
+): Promise<{ reply: string; mode: 'local' | 'groq'; quota?: CoachQuotaInfo; quotaExceeded?: boolean }> {
   try {
     const targets = computeTargetsFromProfile(ctx.profile);
     const eaten = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.calories), 0));
     const protein = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.protein_g), 0));
     const carbs = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.carbs_g), 0));
     const fat = Math.round(ctx.todayMeals.reduce((s, m) => s + Number(m.fat_g), 0));
+    const aiConsent = Boolean(ctx.profile?.ai_consent);
 
     const res = await fetch('/api/coach', {
       method: 'POST',
@@ -439,33 +488,61 @@ export async function askCoach(
       body: JSON.stringify({
         messages: [...history.slice(-8), { role: 'user', content: question }],
         context: {
+          aiConsent,
+          dietaryPreference: ctx.profile?.dietary_preference ?? 'none',
+          allergies: ctx.profile?.allergies ?? [],
           trackType: ctx.profile?.track_type,
           goal: ctx.profile?.goal,
           calorieGoal: targets.calories,
           stepGoal: targets.steps,
-          today: {
-            calories: eaten,
-            protein,
-            carbs,
-            fat,
-            steps: ctx.todayLog?.steps ?? 0,
-            waterMl: ctx.todayLog?.water_ml ?? 0,
-            meals: ctx.todayMeals.slice(0, 10).map((m) => ({
-              name: m.name,
-              calories: m.calories,
-              protein: m.protein_g,
-              grade: m.safety_grade,
-            })),
-          },
+          ...(aiConsent
+            ? {
+                today: {
+                  calories: eaten,
+                  protein,
+                  carbs,
+                  fat,
+                  steps: ctx.todayLog?.steps ?? 0,
+                  waterMl: ctx.todayLog?.water_ml ?? 0,
+                  meals: ctx.todayMeals.slice(0, 10).map((m) => ({
+                    name: m.name,
+                    calories: m.calories,
+                    protein: m.protein_g,
+                    grade: m.safety_grade,
+                  })),
+                },
+              }
+            : {}),
         },
       }),
     });
 
+    if (res.status === 429) {
+      const errJson = (await res.json()) as { error?: string; quota?: CoachQuotaInfo; plan?: 'free' | 'pro' };
+      return {
+        reply: errJson.error || 'Daily AI Coach usage limit reached. Try again later or upgrade to Pro.',
+        mode: 'local',
+        quota: errJson.quota ? { ...errJson.quota, plan: errJson.plan } : undefined,
+        quotaExceeded: true,
+      };
+    }
+
     if (res.ok) {
-      const json = (await res.json()) as { mode?: string; reply?: string | null };
+      const json = (await res.json()) as {
+        mode?: string;
+        reply?: string | null;
+        quota?: CoachQuotaInfo;
+        plan?: 'free' | 'pro';
+      };
+      const quota = json.quota ? { ...json.quota, plan: json.plan } : undefined;
       if (json.mode === 'groq' && typeof json.reply === 'string' && json.reply.trim()) {
-        return { reply: json.reply.trim(), mode: 'groq' };
+        return { reply: json.reply.trim(), mode: 'groq', quota };
       }
+      return {
+        reply: buildSmartLocalReply(question, history, ctx),
+        mode: 'local',
+        quota,
+      };
     }
   } catch {
     // Seamlessly fall back to Smart Local Coach

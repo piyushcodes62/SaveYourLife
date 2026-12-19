@@ -6,6 +6,7 @@ export interface NormalizedRequest {
   query: Record<string, string | undefined>;
   headers: Record<string, string | undefined>;
   body: unknown;
+  rawBody?: string;
   ip: string;
   origin: string;
   isSecure: boolean;
@@ -27,17 +28,67 @@ export function getHeader(headers: Record<string, string | string[] | undefined>
   return undefined;
 }
 
-export function extractClientIp(headers: Record<string, string | undefined>, remoteAddr?: string): string {
-  const nfIp = headers['x-nf-client-connection-ip'];
-  if (nfIp) return nfIp.trim();
-  const fwd = headers['x-forwarded-for'];
-  if (fwd) {
-    const first = fwd.split(',')[0]?.trim();
-    if (first) return first;
+function normalizeIpCandidate(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  let value = raw.trim();
+  if (!value) return null;
+  // [IPv6]:port -> IPv6
+  if (value.startsWith('[')) {
+    const end = value.indexOf(']');
+    if (end > 1) value = value.slice(1, end);
+  } else if (/^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(value)) {
+    // IPv4:port -> IPv4
+    value = value.slice(0, value.lastIndexOf(':'));
   }
-  const realIp = headers['x-real-ip'];
-  if (realIp) return realIp.trim();
-  return remoteAddr || '127.0.0.1';
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+  const m = value.match(ipv4);
+  if (m) {
+    const parts = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    return parts.every((n) => n >= 0 && n <= 255) ? parts.join('.') : null;
+  }
+  // Basic IPv6 (including compressed / IPv4-mapped forms)
+  if (/^[0-9a-fA-F:.]+$/.test(value) && value.includes(':') && value.length >= 2 && value.length <= 45) {
+    return value.toLowerCase();
+  }
+  return null;
+}
+
+function trustedProxyHeaderName(): string | null {
+  const explicit = (process.env.TRUSTED_PROXY_IP_HEADER || '').trim().toLowerCase();
+  if (explicit) {
+    const allowed = new Set([
+      'x-forwarded-for',
+      'x-real-ip',
+      'x-nf-client-connection-ip',
+      'x-vercel-forwarded-for',
+      'cf-connecting-ip',
+    ]);
+    return allowed.has(explicit) ? explicit : null;
+  }
+  // Trust provider-set headers only on the matching hosting platform.
+  if (process.env.NETLIFY === 'true') return 'x-nf-client-connection-ip';
+  if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) return 'x-real-ip';
+  return null;
+}
+
+export function extractClientIp(headers: Record<string, string | undefined>, remoteAddr?: string): string {
+  const headerName = trustedProxyHeaderName();
+  if (headerName) {
+    const candidates: string[] = [];
+    if (headerName === 'x-real-ip') {
+      if (headers['x-real-ip']) candidates.push(headers['x-real-ip']);
+      if (headers['x-forwarded-for']) candidates.push(headers['x-forwarded-for'].split(',')[0]);
+    } else if (headers[headerName]) {
+      // x-forwarded-for may contain a chain; the first hop is the client.
+      candidates.push(headerName === 'x-forwarded-for' ? headers[headerName].split(',')[0] : headers[headerName]);
+    }
+    for (const raw of candidates) {
+      const candidate = normalizeIpCandidate(raw);
+      if (candidate) return candidate;
+    }
+  }
+  // Never trust client-supplied forwarding headers without a trusted proxy.
+  return normalizeIpCandidate(remoteAddr) || '127.0.0.1';
 }
 
 export function deriveRequestOrigin(headers: Record<string, string | undefined>, isSecure: boolean): string {
@@ -121,7 +172,10 @@ export function jsonResponse(
   };
 }
 
-export async function readNodeJsonBody(req: IncomingMessage, maxBytes = 65536): Promise<unknown> {
+export async function readNodeJsonBody(
+  req: IncomingMessage,
+  maxBytes = 65536,
+): Promise<{ body: unknown; rawBody: string }> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
@@ -135,10 +189,10 @@ export async function readNodeJsonBody(req: IncomingMessage, maxBytes = 65536): 
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (chunks.length === 0) return resolve({});
+      if (chunks.length === 0) return resolve({ body: {}, rawBody: '' });
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(raw ? JSON.parse(raw) : {});
+        resolve({ body: raw ? JSON.parse(raw) : {}, rawBody: raw });
       } catch {
         reject(new Error('INVALID_JSON'));
       }

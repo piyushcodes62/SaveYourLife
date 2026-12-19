@@ -2,18 +2,112 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---------------------------------------------------------------------------
+   SaveYourLife design tokens — "Cosmic" theme (dark only)
+   Deep black-violet canvas, electric violet primary actions, crimson red
+   accents, soft plum surfaces, lavender-white ink. Every colour is an RGB
+   triplet so Tailwind opacity modifiers keep working.
+--------------------------------------------------------------------------- */
+:root {
+  color-scheme: dark;
+
+  --c-canvas: 9 5 17;
+  --c-surface: 18 12 31;
+  --c-surface-2: 26 18 46;
+  --c-surface-3: 38 27 66;
+  --c-ink: 246 242 255;
+  --c-ink-2: 211 201 232;
+  --c-muted: 168 155 196;
+  --c-faint: 140 126 170;
+  --c-line: 45 32 76;
+  --c-line-2: 66 48 108;
+  --c-scrim: 4 2 10;
+
+  --c-primary: 139 92 246;
+  --c-primary-hover: 167 139 250;
+  --c-primary-ink: 12 6 24;
+  --c-primary-soft: 34 22 64;
+  --c-primary-soft-2: 62 40 112;
+  --c-primary-text: 199 182 255;
+
+  --c-forest: 30 15 56;
+  --c-forest-2: 15 8 30;
+  --c-forest-ink: 246 240 255;
+
+  --c-success: 52 211 153;
+  --c-success-soft: 13 44 36;
+  --c-success-text: 134 239 172;
+  --c-success-line: 28 82 62;
+
+  --c-warn: 251 191 36;
+  --c-warn-soft: 52 36 12;
+  --c-warn-text: 253 224 71;
+  --c-warn-line: 94 68 22;
+
+  --c-danger: 251 113 133;
+  --c-danger-soft: 62 16 29;
+  --c-danger-text: 253 164 175;
+  --c-danger-line: 123 32 52;
+  --c-danger-solid: 225 29 72;
+  --c-danger-solid-ink: 255 255 255;
+
+  --c-info: 129 140 248;
+  --c-info-soft: 26 25 64;
+  --c-info-text: 165 180 252;
+  --c-info-line: 56 56 122;
+
+  --c-protein: 96 165 250;
+  --c-protein-soft: 18 35 66;
+  --c-carbs: 251 191 36;
+  --c-carbs-soft: 52 36 12;
+  --c-fat: 251 113 133;
+  --c-fat-soft: 62 18 32;
+  --c-water: 34 211 238;
+  --c-water-soft: 12 43 51;
+  --c-sleep: 167 139 250;
+  --c-sleep-soft: 36 25 68;
+  --c-fiber: 45 212 191;
+  --c-fiber-soft: 11 44 42;
+
+  --shadow-card: 0 1px 0 rgb(255 255 255 / 0.03), 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-soft: 0 20px 48px -20px rgb(0 0 0 / 0.75), 0 0 0 1px rgb(139 92 246 / 0.05);
+  --shadow-float: 0 30px 76px -16px rgb(0 0 0 / 0.82), 0 0 46px -14px rgb(139 92 246 / 0.35);
+}
+
 @layer base {
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    color-scheme: light;
+    text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
   }
   body {
-    font-family: 'Roboto', system-ui, -apple-system, sans-serif;
-    @apply bg-slate-50 text-slate-900 font-sans selection:bg-emerald-100 selection:text-emerald-900;
+    @apply bg-canvas text-ink font-sans antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    line-height: 1.55;
+    background-image:
+      radial-gradient(60rem 42rem at 88% -8%, rgb(139 92 246 / 0.13), transparent 62%),
+      radial-gradient(48rem 36rem at -8% 12%, rgb(225 29 72 / 0.09), transparent 60%);
+    background-attachment: fixed;
   }
-  h1, h2, h3, .font-display {
-    font-family: 'Roboto', system-ui, -apple-system, sans-serif;
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: 'Manrope', 'Inter', ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+  ::selection {
+    background: rgb(var(--c-primary) / 0.4);
+    color: rgb(var(--c-ink));
+  }
+  :focus-visible {
+    outline: 2px solid rgb(199 182 255);
+    outline-offset: 2px;
+  }
+  .on-forest :focus-visible {
+    outline-color: rgb(255 255 255);
   }
   input[type='number']::-webkit-outer-spin-button,
   input[type='number']::-webkit-inner-spin-button {
@@ -24,25 +118,164 @@
     -moz-appearance: textfield;
     appearance: textfield;
   }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+@layer components {
+  .card {
+    @apply bg-surface border border-line rounded-3xl shadow-card;
+  }
+  .card-soft {
+    @apply bg-surface2 border border-line rounded-2xl;
+  }
+  .field {
+    @apply w-full rounded-xl border border-line bg-surface2 px-3.5 py-2.5 text-sm text-ink placeholder:text-faint transition-colors;
+  }
+  .field:hover {
+    border-color: rgb(var(--c-line-2));
+  }
+  .field:focus {
+    outline: none;
+    background-color: rgb(var(--c-surface));
+    border-color: rgb(var(--c-primary));
+    box-shadow: 0 0 0 3px rgb(var(--c-primary) / 0.24);
+  }
+  .field:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .field[aria-invalid='true'] {
+    border-color: rgb(var(--c-danger));
+  }
+  .field-select {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 2.25rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238C7EAA' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.75rem center;
+    background-size: 1rem 1rem;
+  }
+  .field-label {
+    @apply block text-xs font-semibold text-ink2 mb-1.5;
+  }
+  .field-hint {
+    @apply mt-1.5 text-[11px] leading-relaxed text-muted;
+  }
+  .code-chip {
+    @apply rounded-md bg-surface2 border border-line px-1.5 py-0.5 text-[11px] font-medium text-ink;
+  }
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      rgb(var(--c-surface-2)) 25%,
+      rgb(var(--c-surface-3)) 37%,
+      rgb(var(--c-surface-2)) 63%
+    );
+    background-size: 400% 100%;
+    animation: syl-shimmer 1.4s ease infinite;
+  }
+  .hero-grid {
+    background-image: linear-gradient(rgb(var(--c-primary) / 0.09) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--c-primary) / 0.09) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(ellipse 70% 60% at 50% 35%, #000 55%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 35%, #000 55%, transparent 100%);
+  }
+  /* Deep-space CTA / auth bands: black-violet with purple and crimson nebula glow. */
+  .cosmic-band {
+    background-color: rgb(var(--c-forest));
+    background-image:
+      radial-gradient(120% 110% at 100% 0%, rgb(225 29 72 / 0.3), transparent 55%),
+      radial-gradient(95% 105% at 0% 100%, rgb(139 92 246 / 0.36), transparent 62%),
+      linear-gradient(158deg, rgb(32 16 60), rgb(12 6 24));
+  }
+  /* Signature purple-to-crimson brand gradient for the logo mark. */
+  .brand-gradient {
+    background-image: linear-gradient(135deg, #7c3aed 0%, #a855f7 46%, #e11d48 100%);
+  }
+  .text-aurora {
+    background-image: linear-gradient(92deg, #d8ccff 0%, #b794ff 38%, #fb7185 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
 }
 
 @layer utilities {
   .pb-safe {
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .text-balance {
+    text-wrap: balance;
+  }
+  .text-pretty {
+    text-wrap: pretty;
+  }
+}
+
+@keyframes syl-shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
+}
+
+@keyframes syl-typing {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+.typing-dot {
+  animation: syl-typing 1.2s infinite ease-in-out;
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.14);
-  border-radius: 4px;
+  background: rgb(var(--c-line-2));
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(15, 23, 42, 0.25);
+  background: rgb(var(--c-muted) / 0.5);
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

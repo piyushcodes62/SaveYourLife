@@ -1,5 +1,16 @@
 import { format, subDays } from 'date-fns';
-import type { DailyLog, Meal, MealType, Profile, TrackType, Goal, Sex, ActivityLevel, WorkoutEntry } from './types';
+import type {
+  DailyLog,
+  DietaryPreference,
+  Meal,
+  MealType,
+  Profile,
+  TrackType,
+  Goal,
+  Sex,
+  ActivityLevel,
+  WorkoutEntry,
+} from './types';
 import { computeTargets } from './nutrition.ts';
 
 // ---------------------------------------------------------------------------
@@ -86,6 +97,18 @@ function randomHex(bytes = 8): string {
   return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function randomUuid(): string {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v));
 }
@@ -103,12 +126,24 @@ const GOALS = new Set<Goal>(['lose', 'maintain', 'gain']);
 const SEXES = new Set<Sex>(['male', 'female', 'other']);
 const ACTIVITIES = new Set<ActivityLevel>(['sedentary', 'light', 'moderate', 'active', 'athlete']);
 const MEAL_TYPES = new Set<MealType>(['breakfast', 'lunch', 'dinner', 'snack']);
+const DIETS = new Set<DietaryPreference>([
+  'none',
+  'vegetarian',
+  'vegan',
+  'eggetarian',
+  'pescatarian',
+  'keto',
+  'gluten_free',
+]);
 
 function sanitizeProfile(raw: unknown): Profile | null {
   if (!isPlainRecord(raw)) return null;
   if (typeof raw.id !== 'string' || !raw.id || typeof raw.email !== 'string') return null;
   if (!TRACK_TYPES.has(raw.track_type as TrackType)) return null;
   if (!GOALS.has(raw.goal as Goal)) return null;
+  const allergies = Array.isArray(raw.allergies)
+    ? raw.allergies.filter((a): a is string => typeof a === 'string').map((a) => a.trim().slice(0, 40)).filter(Boolean).slice(0, 12)
+    : [];
   return {
     id: raw.id.slice(0, 128),
     email: raw.email.slice(0, 254),
@@ -126,6 +161,16 @@ function sanitizeProfile(raw: unknown): Profile | null {
     daily_calorie_goal: isFiniteNum(raw.daily_calorie_goal, 500, 10000) ? raw.daily_calorie_goal : null,
     daily_step_goal: isFiniteNum(raw.daily_step_goal, 500, 100000) ? raw.daily_step_goal : null,
     daily_water_goal_ml: isFiniteNum(raw.daily_water_goal_ml, 500, 15000) ? raw.daily_water_goal_ml : null,
+    dietary_preference: DIETS.has(raw.dietary_preference as DietaryPreference)
+      ? (raw.dietary_preference as DietaryPreference)
+      : 'none',
+    allergies,
+    ai_consent: Boolean(raw.ai_consent),
+    reminders_enabled: Boolean(raw.reminders_enabled),
+    reminder_time: typeof raw.reminder_time === 'string' && /^\d{2}:\d{2}$/.test(raw.reminder_time)
+      ? raw.reminder_time
+      : '09:00',
+    role: raw.role === 'admin' ? 'admin' : 'user',
     created_at: isValidIsoDate(raw.created_at) ? raw.created_at : new Date().toISOString(),
     updated_at: isValidIsoDate(raw.updated_at) ? raw.updated_at : new Date().toISOString(),
   };
@@ -230,6 +275,12 @@ export function clearUserLocalData(userId: string): void {
 
   const logs = readDailyLogsArray().filter((l) => l.user_id !== userId);
   writeJson(KEYS.DAILY_LOGS, logs);
+
+  try {
+    localStorage.removeItem(`syl_sync_outbox_v1_${userId}`);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function clearAllAppLocalData(): void {
@@ -245,6 +296,22 @@ export function clearAllAppLocalData(): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function replaceUserLocalCache(
+  userId: string,
+  data: { profile: Profile | null; meals: Meal[]; dailyLogs: DailyLog[] },
+): void {
+  if (data.profile) {
+    upsertProfile(data.profile);
+  }
+  const otherMeals = readMealsArray().filter((m) => m.user_id !== userId);
+  const validMeals = data.meals.map(sanitizeMeal).filter((m): m is Meal => m !== null);
+  writeJson(KEYS.MEALS, [...otherMeals, ...validMeals]);
+
+  const otherLogs = readDailyLogsArray().filter((l) => l.user_id !== userId);
+  const validLogs = data.dailyLogs.map(sanitizeDailyLog).filter((l): l is DailyLog => l !== null);
+  writeJson(KEYS.DAILY_LOGS, [...otherLogs, ...validLogs]);
 }
 
 // ---- Profiles ----
@@ -279,7 +346,7 @@ export function addMeal(meal: Omit<Meal, 'id' | 'logged_at'> & { logged_at?: str
   const all = readMealsArray();
   const candidate: Meal = {
     ...meal,
-    id: `meal_${randomHex(6)}`,
+    id: randomUuid(),
     logged_at: meal.logged_at ?? new Date().toISOString(),
   };
   const clean = sanitizeMeal(candidate);

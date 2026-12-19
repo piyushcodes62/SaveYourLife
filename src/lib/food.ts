@@ -233,6 +233,11 @@ function mapOffProduct(off: OffProduct, barcode: string): FoodProduct | null {
       ? `${brand} — ${baseName}`
       : baseName || brand || 'Unknown product';
 
+  const missingNutrients: string[] = [];
+  if (n.fiber_100g == null) missingNutrients.push('fiber');
+  if (n.sugars_100g == null) missingNutrients.push('sugar');
+  if (n.sodium_100g == null && n.salt_100g == null) missingNutrients.push('sodium');
+
   return {
     name: displayName,
     brand,
@@ -241,6 +246,8 @@ function mapOffProduct(off: OffProduct, barcode: string): FoodProduct | null {
     servingLabel: off.serving_size || `${Math.round(servingG)}g`,
     category: 'packaged',
     source: 'Open Food Facts',
+    isEstimated: missingNutrients.length > 0,
+    missingNutrients,
     perServing: {
       calories: Math.round(per100.calories * factor),
       protein: Math.round(per100.protein * factor * 10) / 10,
@@ -285,10 +292,17 @@ function mapUsdaFood(item: UsdaFood): FoodProduct | null {
   const protein = getVal(['protein']) ?? 0;
   const carbs = getVal(['carbohydrate']) ?? 0;
   const fat = getVal(['total lipid', 'fat']) ?? 0;
-  const fiber = getVal(['fiber']) ?? 0;
-  const sugar = getVal(['sugars']) ?? 0;
-  const sodium = getVal(['sodium']) ?? 0;
+  const fiberVal = getVal(['fiber']);
+  const sugarVal = getVal(['sugars']);
+  const sodiumVal = getVal(['sodium']);
+  const fiber = fiberVal ?? 0;
+  const sugar = sugarVal ?? 0;
+  const sodium = sodiumVal ?? 0;
   const satFat = getVal(['fatty acids, total saturated', 'saturated']) ?? 0;
+  const missingNutrients: string[] = [];
+  if (fiberVal === null) missingNutrients.push('fiber');
+  if (sugarVal === null) missingNutrients.push('sugar');
+  if (sodiumVal === null) missingNutrients.push('sodium');
 
   if (!item.description || (calVal === null && protein <= 0 && carbs <= 0 && fat <= 0)) return null;
 
@@ -322,6 +336,8 @@ function mapUsdaFood(item: UsdaFood): FoodProduct | null {
     servingLabel: `${servingG}${item.servingSizeUnit || 'g'}`,
     category: item.brandOwner ? 'packaged' : 'whole',
     source: 'USDA FoodData',
+    isEstimated: missingNutrients.length > 0,
+    missingNutrients,
     perServing: {
       calories: Math.round(calories * factor),
       protein: Math.round(protein * factor * 10) / 10,
@@ -441,9 +457,9 @@ export async function searchProducts(
 }
 
 export const GRADE_COLORS: Record<string, string> = {
-  A: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  B: 'bg-lime-50 text-lime-700 border-lime-200',
-  C: 'bg-amber-50 text-amber-700 border-amber-200',
-  D: 'bg-orange-50 text-orange-700 border-orange-200',
-  E: 'bg-rose-50 text-rose-700 border-rose-200',
+  A: 'bg-success-soft text-success-text border-success-line',
+  B: 'bg-primary-soft text-primary-text border-primary-soft2',
+  C: 'bg-warn-soft text-warn-text border-warn-line',
+  D: 'bg-carbs-soft text-carbs border-carbs/30',
+  E: 'bg-danger-soft text-danger-text border-danger-line',
 };

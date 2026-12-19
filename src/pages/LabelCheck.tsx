@@ -1,15 +1,17 @@
 import { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
-  Loader2, Camera, X, RotateCcw, Image as ImageIcon, FileText, Plus, Sparkles, CheckCircle2,
+  Camera, CheckCircle2, FileText, Image as ImageIcon, Info, Loader2, Plus, RotateCcw,
+  ScanLine, Sparkles, X,
 } from 'lucide-react';
 import { GRADE_COLORS, gradeFromMetrics } from '@/lib/food';
 import { addMeal } from '@/lib/storage';
+import { syncAddMealToServer } from '@/lib/sync';
 import { useAuth } from '@/lib/auth';
 import type { FoodProduct, MealType, SafetyGrade } from '@/lib/types';
 import ProductInstructionCards from '@/components/ProductInstructionCards';
 import { EMPTY_LABEL_VALUES, parseLabelText, type LabelValues } from '@/lib/labelParser';
-import { createWorker } from 'tesseract.js';
+import { Alert, Badge, Button, Card, PageHeader } from '@/components/ui';
 
 const EMPTY = EMPTY_LABEL_VALUES;
 
@@ -115,7 +117,7 @@ function generateSampleLabelImage(): string {
 }
 
 export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
-  const { userId, profile } = useAuth();
+  const { session, userId, profile } = useAuth();
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -130,7 +132,7 @@ export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // FIXED: Attach stream to <video> AFTER cameraOn renders the video element!
+  // Attach stream to <video> AFTER cameraOn renders the video element.
   useEffect(() => {
     if (!cameraOn || !videoRef.current || !streamRef.current) return;
     const video = videoRef.current;
@@ -219,6 +221,7 @@ export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
     setStatus('Enhancing contrast & loading OCR engine…');
     try {
       const processed = await preprocessForOcr(dataUrl);
+      const { createWorker } = await import('tesseract.js');
       const worker = await createWorker('eng');
       setStatus('Reading nutrition facts & ingredients…');
       const { data } = await worker.recognize(processed);
@@ -297,7 +300,7 @@ export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
 
   const logCheckedProduct = () => {
     if (!userId || !checkedProduct) return;
-    addMeal({
+    const created = addMeal({
       user_id: userId,
       name: checkedProduct.name,
       brand: 'Label Scan',
@@ -316,6 +319,7 @@ export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
       additives_count: 0,
       safety_notes: checkedProduct.safetyNotes,
     });
+    void syncAddMealToServer(created, Boolean(session?.isDemo));
     setLoggedDone(true);
     if (onLogged) setTimeout(onLogged, 900);
   };
@@ -332,200 +336,288 @@ export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
     { key: 'sodium', label: 'Sodium', unit: 'mg' },
   ];
 
+  const detectedCount = values ? numFields.filter((f) => values[f.key] !== null).length : 0;
+  const missingCount = numFields.length - detectedCount;
+
   return (
-    <div className="space-y-6 max-w-3xl mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-display font-bold text-slate-900">Nutrition Label Check</h1>
-          <p className="text-sm text-slate-500">
-            Point your camera or upload any nutrition table — extracts nutrients on-device, grades it, and generates product instructions.
-          </p>
-        </div>
-        {!imageSrc && (
-          <button
-            type="button"
-            onClick={runSampleTest}
-            className="self-start inline-flex items-center gap-1.5 text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 px-3.5 py-2 rounded-xl transition"
-          >
-            <Sparkles className="w-3.5 h-3.5" /> Test with Sample Label
-          </button>
-        )}
-      </div>
+    <div className="mx-auto max-w-3xl space-y-6">
+      <PageHeader
+        eyebrow="Label OCR"
+        icon={ScanLine}
+        title="Nutrition Label Check"
+        description="Point your camera or upload any nutrition table — nutrients are extracted on-device, graded instantly, and turned into product guidance."
+        actions={
+          !imageSrc ? (
+            <Button
+              type="button"
+              variant="brandSoft"
+              size="sm"
+              onClick={runSampleTest}
+              leftIcon={<Sparkles className="h-3.5 w-3.5" />}
+            >
+              Test with Sample Label
+            </Button>
+          ) : undefined
+        }
+      />
 
       {!imageSrc && (
         <div className="space-y-4">
-          <div className="rounded-3xl overflow-hidden border border-slate-200 bg-white shadow-card">
+          <Card className="overflow-hidden">
             {cameraOn ? (
-              <div className="relative bg-slate-900">
-                <video ref={videoRef} autoPlay playsInline muted className="w-full aspect-[4/3] object-cover" />
-                <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                  <div className="w-4/5 h-3/5 border-2 border-dashed border-emerald-400 rounded-2xl" />
+              <div className="relative bg-black">
+                <video ref={videoRef} autoPlay playsInline muted className="aspect-[4/3] w-full object-cover" />
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                  <div className="h-3/5 w-4/5 rounded-2xl border-2 border-dashed border-[#c4b2ff]" />
                 </div>
-                <p className="absolute bottom-2 inset-x-0 text-center text-xs text-white bg-slate-900/70 py-1.5">
+                <p className="absolute inset-x-0 bottom-0 bg-black/70 py-2 text-center text-xs font-medium text-white">
                   Fill the box with the Nutrition Facts table in bright light
                 </p>
-                <div className="absolute top-3 right-3 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={capture}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-4 py-2 rounded-xl shadow transition"
-                  >
+                <div className="absolute right-3 top-3 flex gap-2">
+                  <Button type="button" size="sm" onClick={capture} leftIcon={<Camera className="h-3.5 w-3.5" />}>
                     Capture Photo
-                  </button>
+                  </Button>
                   <button
                     type="button"
                     onClick={stopCamera}
-                    className="bg-white/90 hover:bg-white text-slate-900 rounded-xl p-2 shadow transition"
+                    aria-label="Stop label camera"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-surface/95 text-ink shadow-card transition hover:bg-surface2"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="h-4 w-4" />
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="grid sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+              <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-x sm:divide-y-0">
                 <button
                   type="button"
-                  onClick={startCamera}
-                  className="flex flex-col items-center gap-2 py-10 px-6 text-slate-700 hover:bg-emerald-50/50 hover:text-emerald-800 transition"
+                  onClick={() => void startCamera()}
+                  className="flex flex-col items-center gap-1.5 px-6 py-10 text-ink2 transition-colors hover:bg-primary-soft/60 hover:text-primary-text"
                 >
-                  <Camera className="w-8 h-8 text-emerald-600" />
+                  <span className="mb-1 flex h-14 w-14 items-center justify-center rounded-2xl border border-primary-soft2 bg-primary-soft text-primary-text">
+                    <Camera className="h-7 w-7" />
+                  </span>
                   <span className="text-sm font-bold">Open Label Camera</span>
-                  <span className="text-xs text-slate-500">Live camera capture with OCR</span>
+                  <span className="text-xs text-muted">Live camera capture with OCR</span>
                 </button>
-                <label className="flex flex-col items-center gap-2 py-10 px-6 text-slate-700 hover:bg-sky-50/50 hover:text-sky-800 cursor-pointer transition">
-                  <ImageIcon className="w-8 h-8 text-sky-600" />
+                <label className="flex cursor-pointer flex-col items-center gap-1.5 px-6 py-10 text-ink2 transition-colors hover:bg-info-soft/60 hover:text-info-text focus-within:ring-2 focus-within:ring-inset focus-within:ring-primary">
+                  <span className="mb-1 flex h-14 w-14 items-center justify-center rounded-2xl border border-info-line bg-info-soft text-info-text">
+                    <ImageIcon className="h-7 w-7" />
+                  </span>
                   <span className="text-sm font-bold">Upload Label Photo</span>
-                  <span className="text-xs text-slate-500">JPG, PNG, or WebP from gallery</span>
-                  <input type="file" accept="image/*" className="sr-only" onChange={(e) => onFile(e.target.files?.[0])} />
+                  <span className="text-xs text-muted">JPG, PNG, or WebP up to 10 MB</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={(e) => onFile(e.target.files?.[0])}
+                  />
                 </label>
               </div>
             )}
-          </div>
+          </Card>
 
-          {error && (
-            <p className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">{error}</p>
-          )}
+          {error && <Alert tone="danger">{error}</Alert>}
 
-          <div className="flex items-start gap-3 text-xs text-slate-600 bg-white border border-slate-200/80 rounded-2xl p-4 shadow-card">
-            <FileText className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-            <p>
-              Photos are processed 100% locally on your device via Tesseract OCR. You can also edit any recognized number before grading or logging.
-            </p>
+          <Alert tone="info" icon={<FileText className="h-4 w-4" />}>
+            Photos are processed <strong className="font-semibold">100% locally on your device</strong> via Tesseract
+            OCR. Review and edit any recognized number before grading or logging.
+          </Alert>
+
+          {/* How it works */}
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[
+              { step: '1', title: 'Capture the label', text: 'Use your camera, upload a photo, or try the sample label.' },
+              { step: '2', title: 'Review extracted values', text: 'Missing fields are highlighted so you can fill or correct them.' },
+              { step: '3', title: 'Grade & log', text: 'See the live A–E grade, tailored guidance, and log it as a meal.' },
+            ].map((item) => (
+              <Card key={item.step} className="flex items-start gap-3 p-4">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary-soft2 bg-primary-soft font-display text-xs font-extrabold text-primary-text">
+                  {item.step}
+                </span>
+                <div>
+                  <p className="font-display text-sm font-bold text-ink">{item.title}</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted">{item.text}</p>
+                </div>
+              </Card>
+            ))}
           </div>
         </div>
       )}
 
       {imageSrc && (
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-5">
-          <div className="rounded-3xl overflow-hidden border border-slate-200 bg-white p-3 shadow-card">
-            <img src={imageSrc} alt="Food label" className="w-full max-h-72 object-contain rounded-2xl bg-slate-50" />
-          </div>
+          <Card className="p-3">
+            <img src={imageSrc} alt="Scanned nutrition label" className="max-h-72 w-full rounded-2xl bg-surface2 object-contain" />
+          </Card>
 
           {scanning && (
-            <div className="flex items-center gap-3 text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-2xl px-4 py-3.5 shadow-card">
-              <Loader2 className="w-4 h-4 animate-spin text-emerald-600" /> {status || 'Reading label…'}
-            </div>
+            <Card className="space-y-4 p-5" role="status" aria-live="polite">
+              <div className="flex items-center gap-3 text-sm font-semibold text-ink">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                <span>{status || 'Reading label…'}</span>
+              </div>
+              <div className="space-y-2" aria-hidden="true">
+                <div className="skeleton h-3 w-2/3 rounded-full" />
+                <div className="skeleton h-3 w-1/2 rounded-full" />
+                <div className="skeleton h-3 w-3/4 rounded-full" />
+              </div>
+              <p className="text-xs leading-relaxed text-muted">
+                OCR runs entirely in your browser. The first scan may take a few extra seconds while the language model
+                downloads.
+              </p>
+            </Card>
           )}
 
-          {error && (
-            <p className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">{error}</p>
-          )}
+          {error && <Alert tone="danger">{error}</Alert>}
 
           {values && checkedProduct && !scanning && (
             <>
-              <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-5 shadow-soft">
-                <div className="flex items-center gap-4">
+              <Card className="space-y-5 p-5 shadow-soft sm:p-6">
+                {/* Product header with live grade */}
+                <div className="flex items-start gap-4">
                   <span
-                    className={`w-14 h-14 rounded-2xl border flex items-center justify-center text-2xl font-extrabold shrink-0 ${
+                    title={`Safety grade ${checkedProduct.safetyGrade}`}
+                    className={`flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-2xl border ${
                       GRADE_COLORS[checkedProduct.safetyGrade]
                     }`}
                   >
-                    {checkedProduct.safetyGrade}
+                    <span className="font-display text-2xl font-extrabold leading-none">{checkedProduct.safetyGrade}</span>
+                    <span className="mt-0.5 text-[11px] font-bold uppercase tracking-wide opacity-80">Grade</span>
                   </span>
-                  <div className="flex-1 min-w-0">
-                    <input
-                      value={values.productName}
-                      onChange={(e) => setValues({ ...values, productName: e.target.value })}
-                      className="w-full font-display font-bold text-lg text-slate-900 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus:outline-none focus:bg-white focus:border-emerald-500"
-                      placeholder="Product name"
-                    />
-                    <p className="text-xs text-slate-500 mt-1">
-                      Edit product name or any OCR number below — grade & instructions update instantly.
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="label-product-name" className="sr-only">
+                        Product name
+                      </label>
+                      <input
+                        id="label-product-name"
+                        value={values.productName}
+                        onChange={(e) => setValues({ ...values, productName: e.target.value })}
+                        className="field min-w-0 flex-1 !py-2 font-display text-base font-extrabold sm:text-lg"
+                        placeholder="Product name"
+                      />
+                      <Badge tone="neutral">On-device OCR</Badge>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-muted">
+                      Edit the product name or any OCR number below — grade and product instructions update instantly.
                     </p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
-                  {numFields.map((f) => (
-                    <label key={f.key} className="block bg-slate-50 border border-slate-200/80 rounded-xl p-2.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                        {f.label} ({f.unit})
-                      </span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={values[f.key] ?? ''}
-                        onChange={(e) => updateNumField(f.key, e.target.value)}
-                        placeholder="—"
-                        className="mt-0.5 w-full bg-transparent text-sm font-extrabold text-slate-900 focus:outline-none"
-                      />
-                    </label>
-                  ))}
+                {/* OCR confidence summary */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line bg-surface2 px-3.5 py-3 text-xs text-ink2">
+                  <span className="flex items-start gap-2">
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary-text" />
+                    <span>
+                      OCR detected{' '}
+                      <strong className="font-bold text-ink">
+                        {detectedCount} of {numFields.length}
+                      </strong>{' '}
+                      nutrition fields. Values are estimates — review highlighted fields before logging.
+                    </span>
+                  </span>
+                  <Badge tone={missingCount > 0 ? 'warning' : 'success'}>
+                    {missingCount > 0 ? `${missingCount} missing` : 'All fields detected'}
+                  </Badge>
+                </div>
+
+                {/* Editable fields */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                  {numFields.map((f) => {
+                    const missing = values[f.key] === null;
+                    return (
+                      <label
+                        key={f.key}
+                        className={`block rounded-xl border p-2.5 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15 ${
+                          missing ? 'border-warn-line bg-warn-soft' : 'border-line bg-surface2'
+                        }`}
+                      >
+                        <span
+                          className={`block text-[11px] font-bold uppercase tracking-wide ${
+                            missing ? 'text-warn-text' : 'text-muted'
+                          }`}
+                        >
+                          {f.label} ({f.unit})
+                        </span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          inputMode="decimal"
+                          value={values[f.key] ?? ''}
+                          onChange={(e) => updateNumField(f.key, e.target.value)}
+                          placeholder="—"
+                          aria-label={`${f.label} in ${f.unit}${missing ? ' (not detected)' : ''}`}
+                          className="mt-0.5 w-full bg-transparent font-display text-sm font-extrabold text-ink placeholder:text-faint focus:outline-none"
+                        />
+                        {missing && <span className="mt-0.5 block text-[11px] font-semibold text-warn-text">Not detected</span>}
+                      </label>
+                    );
+                  })}
                 </div>
 
                 {values.ingredients && (
                   <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Detected Ingredients</p>
-                    <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/70 rounded-xl p-3 leading-relaxed">
+                    <p className="field-label">Detected ingredients</p>
+                    <p className="rounded-xl border border-line bg-surface2 p-3 text-xs leading-relaxed text-ink2">
                       {values.ingredients}
                     </p>
                   </div>
                 )}
 
                 {rawText && (
-                  <details className="text-xs text-slate-500">
-                    <summary className="cursor-pointer font-semibold hover:text-slate-700">View raw OCR text</summary>
-                    <pre className="mt-2 whitespace-pre-wrap bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600">
+                  <details className="group rounded-2xl border border-line bg-surface2/60">
+                    <summary className="cursor-pointer list-none px-3.5 py-2.5 text-xs font-semibold text-ink2 transition-colors hover:text-ink">
+                      <span className="inline-flex items-center gap-2">
+                        <FileText className="h-3.5 w-3.5 text-muted" /> View raw OCR text
+                        <span className="text-[11px] font-normal text-faint group-open:hidden">(collapsed)</span>
+                      </span>
+                    </summary>
+                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap border-t border-line px-3.5 py-3 text-[11px] leading-relaxed text-muted">
                       {rawText}
                     </pre>
                   </details>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                  <select
-                    value={mealType}
-                    onChange={(e) => setMealType(e.target.value as MealType)}
-                    className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-700"
-                  >
-                    <option value="breakfast">Breakfast</option>
-                    <option value="lunch">Lunch</option>
-                    <option value="dinner">Dinner</option>
-                    <option value="snack">Snack</option>
-                  </select>
-                  <button
+                {/* Log actions */}
+                <div className="grid gap-3 border-t border-line pt-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-end">
+                  <div>
+                    <label htmlFor="label-meal-type" className="field-label">
+                      Log as
+                    </label>
+                    <select
+                      id="label-meal-type"
+                      value={mealType}
+                      onChange={(e) => setMealType(e.target.value as MealType)}
+                      className="field field-select sm:w-36"
+                    >
+                      <option value="breakfast">Breakfast</option>
+                      <option value="lunch">Lunch</option>
+                      <option value="dinner">Dinner</option>
+                      <option value="snack">Snack</option>
+                    </select>
+                  </div>
+                  <Button
                     type="button"
+                    variant="primary"
+                    fullWidth
+                    disabled={loggedDone}
                     onClick={logCheckedProduct}
-                    className="flex-1 flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-sm transition"
+                    leftIcon={loggedDone ? <CheckCircle2 className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
                   >
-                    {loggedDone ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4" /> Logged to Dashboard!
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-4 h-4" /> Log Product as Meal
-                      </>
-                    )}
-                  </button>
-                  <button
+                    {loggedDone ? 'Logged to Dashboard!' : 'Log Product as Meal'}
+                  </Button>
+                  <Button
                     type="button"
+                    variant="secondary"
                     onClick={reset}
-                    className="flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-2.5 px-4 rounded-xl text-sm transition"
+                    leftIcon={<RotateCcw className="h-4 w-4" />}
+                    className="w-full sm:w-auto"
                   >
-                    <RotateCcw className="w-4 h-4" /> Scan Another
-                  </button>
+                    Scan Another
+                  </Button>
                 </div>
-              </div>
+              </Card>
 
               {/* Product-specific instruction cards */}
               <ProductInstructionCards product={checkedProduct} profile={profile} />

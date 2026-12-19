@@ -5,6 +5,8 @@ import { runNodeHandler } from './server/adapters.ts';
 import { handleAuthRequest } from './server/authHandlers.ts';
 import { handleCoachRequest } from './server/coachHandler.ts';
 import { handleFoodRequest } from './server/foodHandler.ts';
+import { handleDataRequest } from './server/dataHandler.ts';
+import { handleBillingRequest } from './server/billingHandler.ts';
 
 function localApiPlugin(): Plugin {
   const attach = (middlewares: Connect.Server) => {
@@ -24,6 +26,20 @@ function localApiPlugin(): Plugin {
       if (url.startsWith('/api/food')) {
         const match = url.match(/^\/api\/food\/([^?]+)/);
         void runNodeHandler(incoming, serverRes, (nReq) => handleFoodRequest(nReq), match?.[1]);
+        return;
+      }
+      if (url.startsWith('/api/data')) {
+        void runNodeHandler(incoming, serverRes, (nReq) => handleDataRequest(nReq));
+        return;
+      }
+      if (url.startsWith('/api/billing')) {
+        const match = url.match(/^\/api\/billing\/([^?]+)/);
+        void runNodeHandler(
+          incoming,
+          serverRes,
+          (nReq) => handleBillingRequest(nReq, { rawBody: nReq.rawBody }),
+          match?.[1],
+        );
         return;
       }
       next();
@@ -57,6 +73,17 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-motion': ['framer-motion'],
+          'vendor-icons': ['lucide-react', 'date-fns'],
+        },
+      },
     },
   },
   optimizeDeps: {

@@ -22,6 +22,7 @@
   "rewrites": [
     { "source": "/api/auth/:action", "destination": "/api/auth?action=:action" },
     { "source": "/api/food/:action", "destination": "/api/food?action=:action" },
+    { "source": "/api/billing/:action", "destination": "/api/billing?action=:action" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }

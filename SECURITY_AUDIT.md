@@ -1,66 +1,131 @@
 # SaveYourLife — Security Audit Report
 
-**Audit Date:** 2026-12-17  
-**Baseline Commit:** `1d006a2`  
-**Scope:** Complete frontend (`src/`), Supabase backend (`supabase/`), build/deployment configuration (`vite.config.ts`, `vercel.json`, `index.html`, `package.json`), browser storage, and third-party API integrations.  
-**Application Context:** SaveYourLife is a public portfolio/showcase React + TypeScript + Vite + Tailwind CSS application using local-first browser storage.
+**Audit Date:** 2026-12-19  
+**Code State:** Working tree on top of commit `f14b1dc` (uncommitted SaaS/security hardening; nothing pushed or deployed)  
+**Audit Type:** Static code and configuration review, automated unit/route tests, dependency audit, and local build verification  
+**Scope:** `src/`, `server/`, `api/`, `netlify/functions/`, `supabase/migrations/`, `supabase/config.toml`, `vite.config.ts`, `vercel.json`, `netlify.toml`, `package.json`, `package-lock.json`, `.env.example`, documentation  
+**Architecture Reviewed:** React/Vite local-first frontend with optional server-side BFF endpoints (`/api/auth`, `/api/data`, `/api/billing`, `/api/coach`, `/api/food`) backed by Supabase Auth and PostgreSQL Row Level Security (RLS), deployed via Vercel/Netlify functions or the local Vite middleware.
+
+> **Important limitation:** No live Supabase project, Razorpay account, Groq key, or USDA key was available in this environment. Database migrations (including trigger, RLS, and RPC changes) were reviewed statically and **were not executed against a live PostgreSQL database**. Live email delivery, payment webhooks, RLS isolation, and third-party proxies therefore remain **implemented but not live-tested** and require integration QA after external configuration. No automated or manual audit can guarantee an application is free of all vulnerabilities.
 
 ---
 
-## Executive Summary
+## 1. Executive Summary
 
-The baseline audit identified **6 Critical**, **4 High**, **5 Medium**, and **3 Low/Informational** security and functional issues. Most critically, the baseline application implements **client-only authentication and OTP password recovery inside `localStorage`**, displays generated OTPs directly in the browser UI, performs no real email or phone verification, enforces zero server-side rate limiting, allows unauthenticated public access to the Supabase `coach` Edge Function, stores user-provided API keys in `localStorage`, lacks HTTP security headers (CSP, frame protection, HSTS, MIME-sniffing protection), and contains 16 vulnerable npm dependencies (including 2 Critical advisories in `vite` and `cross-spawn`).
+The original baseline (`1d006a2`) contained critical flaws: client-only auth with localStorage sessions/passwords, fake OTP recovery displayed in the UI, no email verification, no server rate limiting, user API keys in localStorage, missing security headers, and 16 vulnerable npm dependencies.
 
-> **Note:** No automated or manual security audit can guarantee an application is completely immune to vulnerabilities. Findings below reflect the exact state observed at baseline commit `1d006a2`.
+The current working tree replaces that design with a server-mediated Supabase Auth BFF, HttpOnly cookies, server-enforced Free/Pro entitlements, PostgreSQL RLS migrations, privacy-safe analytics, a persistent offline sync outbox, and hardened billing/data endpoints. This audit pass found and fixed **12 additional issues** in the in-progress implementation (role escalation on profile INSERT, client-writable AI usage logs, spoofable client IP headers, hardcoded rate-limit pepper and non-distributed Postgres lockouts, incomplete billing activation checks and webhook idempotency races, missing saved-food quota/meal ID validation, partial account deletion reported as success, unrestricted analytics metadata, account enumeration in registration errors, and several frontend reliability/accessibility defects).
 
----
+**Current verification results (see §2):**
+- `npm run typecheck` — Pass (0 errors)
+- `npm run lint` — Pass (0 errors/warnings)
+- `npm test` — **19 / 19 tests pass** (unit and mocked route tests)
+- `npm run build` — Pass (Vite 7.3.8 production bundle with lazy route and vendor chunks)
+- `npm audit` — **0 vulnerabilities** (down from 12: 1 high, 9 moderate, 2 low; verified for full tree and `--omit=dev`)
+- Dangerous DOM sink scan (`dangerouslySetInnerHTML`, `innerHTML`, `document.write`, `eval(`, `new Function`) — **0 matches** in `src/`, `server/`, `api/`, `netlify/`
+- Hardcoded secret scan (`DEMO_KEY`, `gsk_*`, `rzp_live_*`) — no credentials embedded; only the explicit `DEMO_KEY` rejection check in `server/foodHandler.ts`
 
-## Audit Findings by Severity
-
-### Critical Severity
-
-| ID | Finding | Location(s) | Risk & Impact |
-| --- | --- | --- | --- |
-| **CRIT-01** | **Frontend-only authentication & client-side session forgery** | `src/lib/storage.ts`, `src/lib/auth.tsx`, `src/pages/Login.tsx` | User records (`syl_users_v2`), password salts/hashes, and active sessions (`syl_session_v2`) reside entirely in `localStorage`. `AuthProvider` trusts `getSession()` without server verification. Any user or script can forge or modify `syl_session_v2` in DevTools to bypass login or impersonate another local user. |
-| **CRIT-02** | **Weak client-side SHA-256 password hashing (with non-crypto FNV-1a fallback)** | `src/lib/storage.ts` (`hashPassword`) | Uses a single round of SHA-256 in browser JS (and falls back to a 32-bit FNV-1a hash if `crypto.subtle` is unavailable) rather than server-side slow password hashing (Argon2id/bcrypt). Exposed hashes in `localStorage` are trivially crackable offline. |
-| **CRIT-03** | **Fake OTP password recovery & OTP leaked in UI** | `src/lib/storage.ts` (`requestPasswordOtp`), `src/pages/Login.tsx` (`demoOtpBanner`) | `requestPasswordOtp()` generates a 6-digit OTP in client JavaScript, stores it in plain text in `localStorage` (`syl_otps_v2`), and returns the secret code directly to the UI, which renders it in `Local OTP Verification Preview`. Anyone can reset any local account's password without owning the email or phone. |
-| **CRIT-04** | **No genuine email or phone verification** | `src/lib/storage.ts` (`registerLocalUser`), `src/pages/Login.tsx` | Registration only checks `email.includes('@')` and accepts unverified arbitrary emails and phone numbers (`+91...`), immediately activating the account and creating a session without sending or verifying an email link/OTP or SMS OTP. |
-| **CRIT-05** | **Absence of server-side authentication rate limiting** | `src/lib/storage.ts`, `src/pages/Login.tsx` | No server-side rate limiting exists for registration, login, email verification, OTP verification, forgot-password, password reset, or verification resend. The 5-attempt OTP limit in `localStorage` is trivially bypassed by editing `localStorage`, clearing storage, or requesting a new OTP. |
-| **CRIT-06** | **Unauthenticated Edge Function & critical npm advisories** | `supabase/config.toml`, `supabase/functions/coach/index.ts`, `package.json` / `package-lock.json` | `verify_jwt = false` with `Access-Control-Allow-Origin: *` allows unauthenticated callers to invoke the `coach` function and consume `GROQ_API_KEY` quota if deployed. Additionally, `npm audit` reported 2 Critical advisories (`vite` 7.3.7 network-exposed RCE `GHSA-p4f5-76q4-ffq7`, `cross-spawn` Windows command injection `GHSA-ghv9-86vm-4v8m` / `GHSA-w3gc-668g-rf8f`). |
-
-### High Severity
-
-| ID | Finding | Location(s) | Risk & Impact |
-| --- | --- | --- | --- |
-| **HIGH-01** | **API keys stored in `localStorage` & USDA `DEMO_KEY` exposed in frontend** | `src/App.tsx`, `src/lib/storage.ts`, `src/lib/coach.ts`, `src/lib/food.ts` | User-supplied `groqApiKey` and `usdaApiKey` are persisted in plain `localStorage` (`syl_app_settings_v2`), exposing them to any XSS or browser script. `src/lib/food.ts` sends `DEMO_KEY` in client query strings directly to `api.nal.usda.gov`, risking shared-IP rate-limit exhaustion and abuse. |
-| **HIGH-02** | **Missing HTTP security headers & Content-Security-Policy** | `vercel.json`, Netlify config (missing) | Neither `vercel.json` nor any Netlify configuration (`netlify.toml` / `_headers`) sets `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, or `Strict-Transport-Security`. |
-| **HIGH-03** | **Dev/preview server bound to `0.0.0.0`** | `vite.config.ts` | `server.host` and `preview.host` are set to `'0.0.0.0'`, exposing the Vite development server across the local network—directly amplifying `vite` advisory `GHSA-p4f5-76q4-ffq7`. |
-| **HIGH-04** | **High-severity npm dependency vulnerabilities** | `package-lock.json` | `npm audit` flagged 8 High-severity vulnerabilities across `brace-expansion`, `browserslist`, `flatted`, `glob`, `js-yaml`, `minimatch`, `picomatch`, and `ws`. |
-
-### Medium Severity
-
-| ID | Finding | Location(s) | Risk & Impact |
-| --- | --- | --- | --- |
-| **MED-01** | **Account enumeration in login & password recovery** | `src/lib/storage.ts` (`signInLocalUser`, `requestPasswordOtp`) | Distinct error messages reveal whether an email or phone number is registered (`"Account not found..."` vs `"Incorrect password..."`, `"No local account found with that email address."`). |
-| **MED-02** | **Unvalidated `localStorage` deserialization & missing data reset control** | `src/lib/storage.ts` (`readJson`), `src/App.tsx` | `JSON.parse` output is blindly cast (`as T`) without schema/shape validation, prototype-pollution key filtering (`__proto__`, `constructor`, `prototype`), or date/number bounds checks. Corrupted `localStorage` can crash date formatting (`RangeError`) or calculations. No UI option exists to reset/delete local profile & health data. |
-| **MED-03** | **Missing input validation, bounds & external URL validation** | `src/pages/Login.tsx`, `src/App.tsx`, `src/pages/Scanner.tsx` | Email and phone lack strict format/country-code checks; external `product.image` URLs from Open Food Facts are rendered directly without protocol sanitization; Settings numeric inputs accept out-of-range values without validation feedback. |
-| **MED-04** | **Missing privacy policy & unencrypted storage disclosure** | App UI & repository docs | No `PRIVACY_POLICY.md` or in-app disclosure informs users that health, nutrition, weight, sleep, and activity data are stored unencrypted in browser `localStorage`, which external APIs receive data, or that the app is a portfolio/demo project rather than a medical service. |
-| **MED-05** | **Moderate/Low npm dependency vulnerabilities** | `package-lock.json` | `npm audit` flagged 5 Moderate (`@humanfs/node`, `ajv`, `postcss-selector-parser`, `semver`, `yaml`) and 1 Low (`@eslint/plugin-kit`) advisories. |
-
-### Low / Informational
-
-| ID | Finding | Location(s) | Risk & Impact |
-| --- | --- | --- | --- |
-| **LOW-01** | **Inline `onload` handler in `index.html`** | `index.html` line 13 | `<link ... media="print" onload="this.media='all'" />` triggers CSP `script-src` violations if `'unsafe-inline'` is removed. |
-| **LOW-02** | **ESLint `react-refresh` warning** | `src/lib/auth.tsx` line 77 | `useAuth` exported alongside `AuthProvider` causes a lint warning. |
-| **LOW-03** | **Supabase SQL schema drift & unreachable stale `.env` project** | `supabase/migrations/20261112125146_create_initial_schema.sql`, `.env` | SQL schema omits `phone`, `daily_water_goal_ml`, and `workouts` fields present in `src/lib/types.ts`. Additionally, the `.env` `VITE_SUPABASE_URL` hostname does not resolve in DNS, indicating the prototype Supabase project is no longer active and requires fresh project configuration. |
+**Overall risk posture:** Substantially improved and suitable for local demo and security review. **Not yet production-launch ready** because live infrastructure/RLS/payment integration testing, distributed rate-limit verification, legal review, and operational monitoring remain outstanding (§4).
 
 ---
 
-## Baseline Verification Snapshot
+## 2. Verification Snapshot (2026-12-19)
 
-- `npm run typecheck`: Passed (0 errors)
-- `npm run lint`: Passed with 1 warning (`src/lib/auth.tsx`)
-- `npm run build`: Passed (`dist/` built; single JS chunk 917.82 kB)
-- `npm audit`: **16 vulnerabilities** (1 low, 5 moderate, 8 high, 2 critical)
-- XSS sink scan (`dangerouslySetInnerHTML`, `innerHTML`, `document.write`, `eval`, `new Function`): **0 occurrences found** in `src/`.
+| Check | Result | Notes |
+| --- | --- | --- |
+| `npm run typecheck` | **Pass** | `tsc --noEmit` for app and node configs |
+| `npm run lint` | **Pass** | ESLint 9 with TypeScript ESLint; 0 warnings |
+| `npm test` | **Pass** | `node --test tests/*.test.ts`: 19 passed, 0 failed (~4.1s) |
+| `npm run build` | **Pass** | `vite build`: 2,560 modules; index + lazy chunks + vendor chunks emitted to `dist/` |
+| `npm audit` | **Pass** | 0 info/low/moderate/high/critical vulnerabilities |
+| `npm audit --omit=dev` | **Pass** | 0 vulnerabilities |
+| DOM XSS sink grep | **Pass** | 0 matches for dangerous sinks |
+| `.env` handling | **Pass** | `.env`, `.env.local`, `.env.*.local` ignored by `.gitignore`; no secrets in `.env.example` |
+
+**Security test suite coverage (`tests/security.test.ts`, 19 tests):**
+1. Validation: strict email, E.164 phone, password policy
+2. Nutrition equations and bounds
+3. Unconfigured Supabase auth returns 503 (never fakes success)
+4. Cross-origin POST rejected (CSRF/origin check)
+5. Registration requires email verification, blocks unverified login, prevents enumeration
+6. Email verification rejects invalid/expired OTP and locks out after 5 attempts (429)
+7. Forgot-password cooldown, anti-enumeration, reset invalidates global sessions
+8. Free vs Pro subscription states evaluated strictly server-side
+9. Server-enforced Pro gating, account isolation, admin-only metrics
+10. Checkout disabled without approval; webhook HMAC-SHA256 + idempotency
+11. Coach/Food proxy quotas, graceful disablement, `DEMO_KEY` rejection
+12. Storage hardening: prototype pollution resistance, corrupted data recovery, scoped reset, UUID meal IDs
+13. Trusted proxy IP extraction rejects spoofed forwarding headers
+14. Production requires `RATE_LIMIT_PEPPER`; identifier hashing deterministic
+15. Webhook fallback IDs are content hashes; concurrent duplicate delivery is atomic (409/23505)
+16. Pricing gating requires full fulfilment configuration; cancellation works while sales are paused
+17. Analytics metadata allowlist; saved-foods 250 quota; owner-scoped UUID meal upsert
+18. Delete-account fails closed without service role; cascades admin auth delete when configured
+19. Registration provider errors normalized without account enumeration
+
+---
+
+## 3. Findings & Resolution Status
+
+### 3.1 Issues Found and Fixed in This Hardening Pass
+
+| ID | Severity | Finding (before fix) | Fix Implemented | Verification |
+| --- | --- | --- | --- | --- |
+| **H-01** | High | `prevent_profile_role_change()` ran only `BEFORE UPDATE`; a new authenticated user could `INSERT` a profile row with `role='admin'` via PostgREST. | `supabase/migrations/20261219130000_security_hardening.sql` recreates the function with JSON claims fallback and a `BEFORE INSERT OR UPDATE` trigger; non-`service_role` inserts are forced to `'user'`, updates preserve `OLD.role`. | SQL review only; **not executed on live DB**. |
+| **H-02** | High | Authenticated users had `INSERT` privilege/RLS policy on `ai_usage_logs`, allowing quota/cost metric pollution with unbounded values. | Migration adds CHECK bounds (tokens 0–200,000; cost 0–10 USD), drops the client insert policy, revokes INSERT/UPDATE/DELETE from `authenticated`; `server/coachHandler.ts` now writes usage only with the service role and clamps values. | SQL review; unit tests exercise coach gating. Live DB pending. |
+| **H-03** | High | `extractClientIp()` trusted `x-nf-client-connection-ip`, `x-forwarded-for`, and `x-real-ip` unconditionally, allowing rate-limit/lockout bypass via spoofed headers. | `server/http.ts` trusts provider headers only on matching platforms (Netlify `NETLIFY=true`, Vercel `VERCEL=1`/`VERCEL_ENV`) or an explicit `TRUSTED_PROXY_IP_HEADER` allowlist; IPs are format-validated; falls back to socket `remoteAddress` or `127.0.0.1`. | Covered by HTTP spoofing test. |
+| **M-01** | Medium | Hardcoded fallback rate-limit pepper; `SupabasePgRateLimitStore` used `check_rate_limit` but lockouts fell back to per-instance memory only. | `hashIdentifier()` now throws in production if `RATE_LIMIT_PEPPER` is unset and uses a per-process random fallback outside production. Migration adds service-role-only `check_lockout`, `record_auth_failure`, `clear_auth_lockout` RPCs; store uses them with 3s AbortController timeouts and memory fallback. | Pepper behavior tested. Distributed RPC path mocked/static only (**not live-tested**). |
+| **H-04** | High | Billing issues: checkout could advertise enabled without webhook secret/plan IDs/service role; cancellation was blocked when new sales were disabled; webhook fallback event ID collapsed to `[object Object]`; concurrent webhook duplicate could double-process; subscription update failure was ignored; `status='active'` Pro was trusted without an unexpired period end. | `server/entitlements.ts`: paymentsEnabled requires `PAYMENTS_ENABLED=true` + Razorpay key ID/secret + webhook secret + ≥1 plan ID + service role; active Pro requires parseable future `current_period_end` (cancelled keeps Pro only until period end). `server/billingHandler.ts`: webhook event ID = `x-razorpay-event-id` or `${eventType}:${sha256(rawBody)[:48]}`; reserved via UNIQUE insert with 409/23505 duplicate handling and compensating delete on failure; uses provider `current_end` if future; 10s provider timeouts; cancel gated on provider keys + service role, not `PAYMENTS_ENABLED`; explicit `BILLING_NOT_CONFIGURED`. | Covered by billing tests 10, 15, 16; **Razorpay sandbox not tested**. |
+| **M-02** | Medium | Meal POST accepted arbitrary client IDs; meal/food DELETE lacked UUID validation; saved-foods 250 Pro limit was not enforced server-side; saved-foods list was capped at 100; saved-foods DELETE ignored provider failure. | `server/dataHandler.ts`: client meal UUID validated and lowercased, owner forced to `user.id`, idempotent upsert via `/meals?on_conflict=id`; deletes require valid UUID; saved-foods POST counts rows first and rejects at 250 (`SAVED_FOODS_LIMIT`); list limit is plan-aware up to 250; DELETE checks provider response. | Covered by data tests 9, 17. Live RLS pending. |
+| **H-05** | High | `delete-account` deleted rows first and returned HTTP 200 with `authDeleted:false` when `SUPABASE_SERVICE_ROLE_KEY` was missing, leaving the auth account and reporting success; UI cleared local data regardless. | `server/dataHandler.ts`: fails closed with 503 `ACCOUNT_DELETION_UNAVAILABLE` before touching data when service role is missing; deletes auth user via admin endpoint first (FK `ON DELETE CASCADE`), returns 503 on unreachable or 502 on failure; UI now verifies `res.ok && authDeleted === true` before clearing local data. | Covered by data test 18. Live Supabase admin delete pending. |
+| **M-03** | Medium | Analytics ingestion stored arbitrary `metadata` JSON (potential PII, oversized, or high-cardinality data). | `server/dataHandler.ts` allowlists 8 keys, enforces enum values (`trackType`, `goal`, `cycle`, `plan`, `mode`), strips control characters, caps strings at 40 chars and numeric range, drops unknown keys/objects; 30 events/min/IP. | Covered by data test 17. |
+| **M-04** | Medium | Registration forwarded provider 4xx error text, and duplicate-email provider messages could differ from fresh registrations (account enumeration). | `server/authHandlers.ts`: duplicate/user-exists errors return the same generic `201 verificationRequired` response as a fresh registration; other provider 4xx text is replaced with a generic 400. | Covered by auth test 19 and test 5. |
+| **M-05** | Medium | Dependency audit initially reported 12 vulnerabilities (1 high `brace-expansion`, 9 moderate, 2 low; dev toolchain chain incl. eslint/typescript-eslint/vite). | Ran `npm audit fix` and verified toolchain upgrades (`eslint@9.39.5`, `typescript-eslint@8.76.0`, `vite@7.3.8`, `typescript@5.6.3`, `postcss@8.5.30`); re-ran typecheck/lint/test/build. | `npm audit` reports 0 vulnerabilities. |
+| **L-01** | Low | Client sync calls were fire-and-forget; failed/offline writes were silently dropped with no retry or user feedback. | New `src/lib/sync.ts` persistent per-user outbox (`syl_sync_outbox_v1_<userId>`): dedupes profile/daily-log ops, collapses add+delete pairs, flushes sequentially with 12s timeout, drops permanent 4xx, retries network/401/403/429/5xx, `online` listener + 15s retry timer, `syl-sync-status` event, pending-count banner with Retry in `App.tsx`. `AuthProvider` flushes before bootstrap and preserves optimistic local cache while ops remain pending. | Code review, typecheck, lint, build; **no browser offline E2E test yet**. |
+| **L-02** | Low | Local meal IDs used `meal_<hex>` which PostgreSQL `uuid` columns reject. | `src/lib/storage.ts` generates UUID v4 via `crypto.randomUUID()` with `getRandomValues` fallback; legacy non-UUID IDs are skipped by sync delete. | Storage test asserts UUID format. |
+| **L-03** | Low | UX defects: Settings "Reset Local Data" cleared signed-in cache then re-read empty local cache (dropped user to onboarding); reminder checkbox enabled even when notification permission denied/unavailable; reminder timer could double-fire and missed mid-minute start; modal close buttons lacked labels; public routes ignored browser back/forward. | `App.tsx`: signed-in action is now "Re-sync Local Cache" (server-authoritative bootstrap; demo clears local data only); reminder toggle requests/checks permission and reports errors; reminder check runs every 30s with per-day/minute dedupe guard and in-UI disclosure that reminders only fire while the app is open; dialog roles/labels added; `popstate` listener syncs public routes. `PricingModal`/`PrivacyModal` got dialog semantics and aria-labels; `PrivacyModal` content updated. | Typecheck/lint/build pass; browser smoke **pending** at time of writing (see final report). |
+
+### 3.2 Previously Remediated Issues (Verified in Current Working Tree)
+
+| Baseline ID | Original Issue | Current Status |
+| --- | --- | --- |
+| CRIT-01/02 | Client-only localStorage auth and weak SHA-256/FNV password hashing | Fixed: server-side Supabase Auth BFF (`server/authHandlers.ts`), HttpOnly `syl_at`/`syl_rt` cookies (`Secure` on HTTPS, `SameSite=Lax`), legacy unsafe local keys purged (`purgeLegacyUnsafeStorage`). |
+| CRIT-03/04 | Fake client OTP recovery rendered in UI; no real email/phone verification | Fixed: real Supabase verification/recovery flows; OTPs never displayed; unverified accounts cannot sign in (403 `EMAIL_NOT_VERIFIED`); phone SMS explicitly labelled Unavailable (`phoneVerified: false`). |
+| CRIT-05 | No server rate limiting | Fixed: `server/rateLimit.ts` with Upstash Redis → Supabase Postgres RPC → memory backends, IP + hashed-email limits, 60s cooldowns, 5-failure 15m lockouts, HTTP 429 + `Retry-After`. |
+| CRIT-06 | Unauthenticated coach Edge Function; 2 critical npm advisories | Fixed: `supabase/config.toml` sets `verify_jwt = true`; Edge Function requires bearer auth and restricts CORS via `ALLOWED_ORIGIN`; `npm audit` now 0. |
+| HIGH-01 | User API keys / `DEMO_KEY` in frontend & localStorage | Fixed: removed key inputs/local storage; Groq and USDA moved to server proxies (`/api/coach`, `/api/food`) using server env keys; `DEMO_KEY` rejected. |
+| HIGH-02 | Missing CSP/security headers | Fixed: `vercel.json` and `netlify.toml` set CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, HSTS. |
+| HIGH-03 | Dev/preview server bound to `0.0.0.0` | Fixed: `vite.config.ts` binds `127.0.0.1:5173` (`strictPort`). |
+| HIGH-04 / MED-05 | Vulnerable npm dependencies | Fixed: `npm audit` 0 vulnerabilities; build/test/lint re-verified. |
+| MED-01 | Account enumeration | Fixed: uniform login 401 message; uniform register/resend/forgot responses; duplicate registration normalized (M-04). |
+| MED-02 | Unvalidated localStorage deserialization; no reset/export/delete | Fixed: schema/bounds sanitizers, prototype-key filtering, scoped `syl_*` reset, JSON export endpoint, account deletion flow. |
+| MED-03 | Missing input bounds & external URL validation | Fixed: validation module on server + frontend, `sanitizeImageUrl` (https only), OCR upload MIME/size checks. |
+| MED-04 | Missing privacy policy / storage disclosure | Fixed: in-app Privacy modal/public pages + `PRIVACY_POLICY.md`/`TERMS_OF_SERVICE.md` drafts (legal review still required). |
+| LOW-01/02 | Inline `onload` vs CSP; ESLint refresh warning | Fixed: inline handler removed; lint passes with 0 warnings. |
+| LOW-03 | Schema drift / stale Supabase project config | Addressed by migration `20261217100000_align_schema_and_security.sql` + new SaaS/security migrations; live project provisioning still required. |
+
+---
+
+## 4. Residual Risks & Unverified Areas
+
+| Area | Risk / Status | Required Action |
+| --- | --- | --- |
+| **Live database RLS, triggers, RPCs** | **Not live-tested.** All four migrations (`20261112125146`, `20261217100000`, `20261219120000`, `20261219130000`) were reviewed statically only; no `SUPABASE_SERVICE_ROLE_KEY`/live project was available. | Apply migrations in Supabase SQL Editor/CLI; test two-account isolation, role escalation (INSERT/UPDATE as authenticated must fail/normalize), `ai_usage_logs` insert denial, saved-food limits, and lockout RPCs. |
+| **Payments / Razorpay** | Disabled by default (`PAYMENTS_ENABLED=false`). Checkout, webhook, cancel flows are mocked-tested only; no sandbox credentials or owner approval. | After owner approval: configure complete env set, test sandbox lifecycle (`activated`, `charged`, `failed`, `cancelled`, `refunded`, `expired`), verify webhook 409 idempotency and subscription upsert, then enable. |
+| **Rate limiting backend** | Production requires `RATE_LIMIT_PEPPER` (auth actions fail closed if missing). Upstash/Postgres RPC paths are not integration-tested; if shared store is unavailable the code falls back to per-instance memory, which is weaker across serverless instances. | Set `RATE_LIMIT_PEPPER` and either Upstash Redis or `SUPABASE_SERVICE_ROLE_KEY` in production; verify shared counters across multiple function instances. |
+| **Email delivery** | Supabase default SMTP is rate-limited; verification/reset delivery not live-tested. | Configure custom SMTP and production Site URL/Redirect URLs; run E2E email flows. |
+| **Analytics endpoint** | Unauthenticated, rate-limited 30/min/IP; silently persists nothing when service role is absent. Allowlisted low-cardinality metadata only, but a determined caller could inflate event counts if service role is configured. | Monitor volume or add bot protection/WAF; admin metrics remain behind authenticated `role='admin'` check. |
+| **Bot / credential-stuffing protection** | Server rate limits and lockouts exist, but no CAPTCHA, WAF, or breach-password check. | Add WAF/bot protection and optional CAPTCHA on auth if abuse appears; consider leaked-password protection in Supabase. |
+| **MFA / advanced account security** | Not implemented (email/password only); no email-change flow or session management UI. | Future roadmap item; Supabase supports MFA enrollment if required. |
+| **Phone verification** | Intentionally unavailable; no SMS provider configured (`phoneVerified: false`). | Connect SMS provider + server verification endpoint if phone auth becomes a requirement. |
+| **Browser storage & offline outbox** | Local cache and per-user outbox (`syl_sync_outbox_v1_<userId>`) are unencrypted localStorage and readable by same-origin scripts. XSS sink scan is clean and CSP is configured, but this remains a client-side trust boundary. | Documented in privacy policy; avoid shared devices; keep CSP/dependency hygiene; consider encrypting/limiting local cache in future. |
+| **Offline sync E2E** | Outbox logic passed static/type checks but was not exercised in a real browser offline scenario yet. | Browser smoke test online/offline/retry before production launch (see final report). |
+| **Observability & incident response** | No error tracking, structured logging pipeline, alerting, backup/restore drill, or rate-limit dashboards. | Add Sentry/OpenTelemetry with PII scrubbing, uptime/cost alerts, Supabase backups verification. |
+| **Legal / regulatory** | Privacy Policy and Terms are engineering drafts, not legal advice. DPDP Act 2023, Consumer Protection (E-Commerce) Rules, RBI recurring e-mandate, GST, and medical/FSSAI disclaimer boundaries need professional review before commercial launch or enabling payments. | Obtain Indian legal/tax review; publish grievance officer/contact details before launch. |
+| **Supply chain** | `npm audit` is clean today; future advisories possible. | Enable Dependabot/Renovate and CI running audit/typecheck/lint/test/build. |
+
+---
+
+## 5. Historical Baseline Reference (commit `1d006a2`)
+
+The original audit (2026-12-17, baseline `1d006a2`) found: **6 Critical** (localStorage auth/session forgery, weak client password hashing, fake OTP recovery displayed in UI, no real email/phone verification, no server rate limiting, unauthenticated coach Edge Function + critical npm advisories), **4 High** (API keys/DEMO_KEY in frontend, missing security headers/CSP, dev server on `0.0.0.0`, high npm advisories), **5 Medium** (account enumeration, unsafe localStorage deserialization & no reset, missing input/URL validation, missing privacy disclosure, moderate npm advisories), and **3 Low/Informational** (inline `onload`, ESLint warning, schema drift/stale Supabase config). All are resolved in the current working tree as summarized in §3.2, subject to the live-verification caveats in §4.

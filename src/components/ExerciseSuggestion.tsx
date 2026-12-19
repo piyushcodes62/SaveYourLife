@@ -86,28 +86,37 @@ function buildSuggestion(product: FoodProduct, trackType: TrackType): Suggestion
 export default function ExerciseSuggestion({ product, trackType }: { product: FoodProduct; trackType: TrackType }) {
   const s = buildSuggestion(product, trackType);
   return (
-    <motion.div
+    <motion.section
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      className="bg-gradient-to-br from-emerald-50/90 to-white border border-emerald-200 rounded-2xl p-5 space-y-3 shadow-card"
+      aria-labelledby="exercise-suggestion-heading"
+      className="card space-y-4 p-5"
     >
-      <div className="flex items-center gap-2">
-        <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
-          {trackType === 'gym' ? <Dumbbell className="w-4 h-4" /> : <Footprints className="w-4 h-4" />}
+      <div className="flex items-center gap-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-primary-soft2 bg-primary-soft text-primary-text">
+          {trackType === 'gym' ? <Dumbbell className="h-4 w-4" /> : <Footprints className="h-4 w-4" />}
+        </span>
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary-text">Post-meal movement idea</p>
+          <h3 id="exercise-suggestion-heading" className="font-display text-sm font-extrabold text-ink">
+            {s.title}
+          </h3>
         </div>
-        <h3 className="font-bold text-slate-900">{s.title}</h3>
       </div>
       <ul className="space-y-2">
         {s.items.map((it) => (
-          <li key={it.name} className="flex items-center justify-between gap-3 bg-white border border-slate-200/80 rounded-xl px-3.5 py-2.5">
-            <span className="text-sm font-semibold text-slate-800">{it.name}</span>
-            <span className="text-xs text-slate-500 text-right">{it.detail}</span>
+          <li
+            key={it.name}
+            className="flex flex-col gap-0.5 rounded-xl border border-line bg-surface2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+          >
+            <span className="text-sm font-semibold text-ink">{it.name}</span>
+            <span className="text-xs text-muted sm:text-right">{it.detail}</span>
           </li>
         ))}
       </ul>
-      <p className="text-xs text-slate-600 flex items-center gap-2">
-        <Timer className="w-3.5 h-3.5 shrink-0 text-emerald-600" /> {s.cardio}
+      <p className="flex items-start gap-2 text-xs leading-relaxed text-muted">
+        <Timer className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary-text" /> {s.cardio}
       </p>
-    </motion.div>
+    </motion.section>
   );
 }

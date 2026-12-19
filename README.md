@@ -1,42 +1,40 @@
 # SaveYourLife
 
-**Precision Nutrition, Barcode & Label Scanner, and AI Health Coach**
+**Precision Nutrition, Barcode & Label Scanner, and AI Wellness Coach** — now with a Supabase Auth + PostgreSQL BFF, server-enforced Free/Pro entitlements, and privacy-safe analytics.
 
-Live Demo: **https://saveyourlife-app.netlify.app/**
-
-SaveYourLife is a local-first, light-themed health and nutrition web app built with React, TypeScript, Vite, and Tailwind CSS. It calculates clinical body-based nutrient targets, searches global food databases, reads packaged nutrition labels on-device via OCR, generates product-specific guidance cards, and provides an interactive AI nutrition & fitness coach.
+> **Project status:** In-progress SaaS hardening on top of the original local-first app (`f14b1dc`). Security, entitlement, billing-gating, offline-sync, and accessibility work is implemented and covered by local tests/build, but external integrations (live Supabase/PostgreSQL RLS, email delivery, Razorpay, Groq, USDA) have **not** been live-tested and payments remain disabled until owner approval. No commit, push, or deployment has been made from this working tree.
 
 ---
 
 ## Key Features
 
-- **Local-First Auth & OTP Password Reset**
-  - Sign in with email or phone number, create local accounts with salted SHA-256 password hashing, or explore immediately via **Try Demo Profile (7 days pre-loaded)**.
-  - Built-in **Forgot Password** flow supporting 6-digit OTP verification via Email or Phone Number (`src/lib/storage.ts`, `src/pages/Login.tsx`).
-- **Official Body & Nutrient Blueprint** (`src/lib/nutrition.ts`)
-  - **BMR:** Mifflin-St Jeor equation
-  - **TDEE:** BMR × Physical Activity Level (`1.2`–`1.9`), adjusted by goal (`−500 kcal` fat loss / `+300 kcal` lean gain) with clinical calorie floors
-  - **Macros & Guardrails:** ISSN/AMDR protein (`1.2–2.0 g/kg`), fat (`25–28%` kcal), carbs, IOM dietary fiber (`14 g / 1,000 kcal`), WHO sugar limit (`<10%` kcal), AHA/WHO sodium cap (`2,300 mg`), EFSA hydration (`35 ml/kg`), plus BMI and healthy weight range
-- **Global Food Search & Barcode Scanner** (`src/pages/Scanner.tsx`, `src/lib/food.ts`, `src/lib/foodDb.ts`)
-  - Searches concurrently across a curated **Local Verified** database (Indian, US, high-protein, whole foods, snacks, drinks), **Open Food Facts** (`search.openfoodfacts.org`), and **USDA FoodData Central**.
-  - Supports live webcam barcode scanning and image-file barcode decoding (`@zxing/library`), portion multipliers (`0.5×`–`2×`), custom gram scaling, and manual meal entry.
-- **On-Device Nutrition Label OCR Check** (`src/pages/LabelCheck.tsx`, `src/lib/labelParser.ts`)
-  - Capture a nutrition facts table with your camera, upload an image, or click **Test with Sample Label**.
-  - Preprocesses images onto a high-contrast grayscale canvas and extracts nutrients locally via `tesseract.js`, with editable fields, `A–E` safety grading, and one-click meal logging.
-- **Product Instruction Cards & Post-Meal Movement** (`src/components/ProductInstructionCards.tsx`, `src/lib/productGuidance.ts`, `src/components/ExerciseSuggestion.tsx`)
-  - Dynamically generates 4 tailored guidance cards (*Portion & Budget*, *How to Prepare & Pair This*, *Label & Safety Breakdown*, and *Timing & Habit Guidance*) plus gym or home movement suggestions.
-- **Context-Aware AI Coach** (`src/components/CoachCard.tsx`, `src/lib/coach.ts`)
-  - Answers everyday nutrition, food-quality, workout, macro, hydration, and body-formula questions using your live profile and logged day — with optional Groq (`llama-3.1-8b-instant`) and USDA API key support in **Settings**.
-- **Daily Tracking, Key Health Pillars & Progress Charts** (`src/pages/Dashboard.tsx`, `src/pages/Progress.tsx`, `src/components/HealthyKeyPoints.tsx`)
-  - Track calories, macros, fiber/sugar/sodium, steps, hydration, sleep, workouts, and weigh-ins across 7, 14, and 30-day charts alongside **Key Points to Stay Healthy**.
+- **Daily Nutrition Dashboard** (`src/lib/nutrition.ts`, `src/pages/Dashboard.tsx`)
+  - Mifflin-St Jeor BMR, PAL TDEE, goal adjustments with calorie floors, ISSN/AMDR protein, fat/carbs, IOM fiber, WHO sugar/sodium limits, EFSA hydration, BMI/healthy weight range.
+  - Tracks calories, macros, fiber/sugar/sodium, steps, hydration, sleep, workouts, and weigh-ins.
+- **Food Search, Barcode Scanner & OCR Label Check** (`src/pages/Scanner.tsx`, `src/pages/LabelCheck.tsx`)
+  - Concurrent search across a curated Local Verified database (Indian/global/high-protein/whole foods), Open Food Facts, and optional server-proxied USDA FoodData Central.
+  - Webcam/image barcode decoding (`@zxing/library`), on-device label OCR (`tesseract.js`); OCR images never leave the device.
+- **Context-Aware AI Coach** (`src/components/CoachCard.tsx`, `src/lib/coach.ts`, `server/coachHandler.ts`)
+  - Server-side Groq proxy when `GROQ_API_KEY` is configured, with consent-gated meal context; otherwise runs as the local Smart Coach.
+  - Server-enforced daily quotas: 5/day Free, 50/day Pro.
+- **Auth & Accounts** (`server/authHandlers.ts`, `src/pages/Login.tsx`, `src/lib/AuthProvider.tsx`)
+  - Supabase Auth behind `/api/auth` with HttpOnly cookies, email verification enforcement, password reset with global session invalidation, server-side rate limits/lockouts, anti-enumeration, and **Demo Mode** (local sandbox, no server sync).
+- **Pro Features (Server-Enforced)** (`server/entitlements.ts`, `server/dataHandler.ts`, `server/billingHandler.ts`)
+  - Free: 14-day history, 5 AI chats/day. Pro: 365-day history, 50 AI chats/day, 250 saved foods, allergen-aware meal planner, CSV analytics report.
+  - Razorpay checkout/webhook/cancel logic is implemented and hardened but **disabled by default** (`PAYMENTS_ENABLED=false`).
+- **Offline-First Sync** (`src/lib/sync.ts`, `src/lib/storage.ts`)
+  - Local cache in `localStorage` with validation/prototype-pollution guards; signed-in writes queue in a per-user persistent outbox (`syl_sync_outbox_v1_<userId>`), retry on reconnect, and show a pending-sync banner with manual Retry.
+- **Privacy, Export & Deletion**
+  - Settings: JSON export, re-sync local cache (signed-in) / reset demo data, permanent account deletion with fail-closed server confirmation; public marketing/legal pages and consent-controlled analytics.
 
 ---
 
 ## Tech Stack
 
-- **Frontend:** React 18, TypeScript 5.5, Vite 7, Tailwind CSS 3, Framer Motion, Lucide React, Roboto (Google Fonts)
+- **Frontend:** React 18, TypeScript 5.6, Vite 7, Tailwind CSS 3, Framer Motion, Lucide React
 - **Scanning & OCR:** `@zxing/library`, `tesseract.js`
-- **Data & APIs:** Browser `localStorage`, Open Food Facts API, USDA FoodData Central API, `date-fns`
+- **Backend/BFF:** Node serverless handlers (`api/*.ts` for Vercel, `netlify/functions/*.ts` for Netlify, shared `server/*.ts`), Supabase Auth + PostgreSQL (RLS), `@supabase/supabase-js` (server-side), optional Upstash Redis or Postgres RPC rate limiting, optional Groq/USDA proxies, Razorpay-ready billing logic.
+- **Tests:** Node built-in test runner (`node --test tests/*.test.ts`).
 
 ---
 
@@ -44,78 +42,74 @@ SaveYourLife is a local-first, light-themed health and nutrition web app built w
 
 ```text
 project/
-├── index.html
-├── package.json
-├── tailwind.config.js
-├── vite.config.ts
-├── vercel.json
-└── src/
-    ├── App.tsx
-    ├── index.css
-    ├── main.tsx
-    ├── components/
-    │   ├── CoachCard.tsx
-    │   ├── ExerciseSuggestion.tsx
-    │   ├── HealthyKeyPoints.tsx
-    │   └── ProductInstructionCards.tsx
-    ├── lib/
-    │   ├── auth.tsx
-    │   ├── coach.ts
-    │   ├── food.ts
-    │   ├── foodDb.ts
-    │   ├── labelParser.ts
-    │   ├── nutrition.ts
-    │   ├── productGuidance.ts
-    │   ├── storage.ts
-    │   └── types.ts
-    └── pages/
-        ├── Dashboard.tsx
-        ├── LabelCheck.tsx
-        ├── Login.tsx
-        ├── Onboarding.tsx
-        ├── Progress.tsx
-        └── Scanner.tsx
+├── api/                      # Vercel serverless entry points (auth, coach, food, data, billing)
+├── netlify/functions/        # Netlify function entry points (mirror)
+├── server/                   # Shared BFF logic: authHandlers, coachHandler, foodHandler,
+│                             # dataHandler, billingHandler, entitlements, rateLimit,
+│                             # http, validation, supabaseServer, adapters
+├── src/
+│   ├── App.tsx               # Shell, routing/popstate, settings, sync banner, reminders
+│   ├── components/           # CoachCard, ExerciseSuggestion, HealthyKeyPoints,
+│   │                         # ProductInstructionCards, PricingModal, PrivacyModal
+│   ├── lib/                  # auth.tsx, authContext.ts, AuthProvider.tsx, sync.ts, storage.ts,
+│   │                         # nutrition.ts, food.ts, foodDb.ts, coach.ts, labelParser.ts,
+│   │                         # productGuidance.ts, types.ts
+│   └── pages/                # Dashboard, Scanner, LabelCheck, Progress, Onboarding, Login, PublicPages
+├── supabase/
+│   ├── config.toml           # Edge Function verify_jwt = true
+│   ├── functions/coach/      # Optional Supabase Edge Function
+│   └── migrations/           # 4 migrations (initial, align, SaaS schema, security hardening)
+├── tests/security.test.ts    # 19 unit/mocked route tests
+├── vercel.json / netlify.toml # Functions/redirects + CSP/security headers
+├── vite.config.ts            # Binds 127.0.0.1:5173; mounts API middleware in dev
+└── .env.example
 ```
 
 ---
 
 ## Getting Started Locally
 
-### Prerequisites
-- Node.js 18+ and npm
-
-### Install & Run
+**Prerequisites:** Node.js 18+ and npm. (In Windows PowerShell, use `npm.cmd` if script execution is restricted.)
 
 ```bash
 npm install
 npm run dev
 ```
 
-*(On Windows PowerShell if `npm.ps1` execution is restricted, use `npm.cmd install` and `npm.cmd run dev`.)*
+Open `http://127.0.0.1:5173`. With no Supabase environment configured, account endpoints return `503 AUTH_NOT_CONFIGURED` — use **Try Demo Profile** for full local exploration.
 
 ### Available Scripts
 
 | Command | Description |
 | --- | --- |
-| `npm run dev` | Start the Vite development server on port `5173` |
-| `npm run build` | Build the production bundle into `dist/` |
-| `npm run preview` | Preview the production `dist/` build locally |
-| `npm run typecheck` | Run TypeScript type checking (`tsc --noEmit`) |
-| `npm run lint` | Run ESLint across the project |
+| `npm run dev` | Start Vite dev server (`127.0.0.1:5173`) with local `/api/*` middleware |
+| `npm run build` | Type-check/build production bundle into `dist/` |
+| `npm run preview` | Preview `dist/` locally |
+| `npm run typecheck` | `tsc --noEmit` for app and node configs |
+| `npm run lint` | ESLint across the project |
+| `npm test` | Run `tests/security.test.ts` (Node test runner) |
 
 ---
 
-## Deployment
+## Configuration & Documentation
 
-The app compiles into static files inside `dist/` and requires **no backend server or environment variables**:
+- **`ENVIRONMENT_VARIABLES.md` / `.env.example`** — Supabase, `RATE_LIMIT_PEPPER` (production-required), Upstash, optional Groq/USDA, Razorpay/pricing vars.
+- **`AUTHENTICATION_SETUP.md`** — Supabase Auth setup, email templates, SMTP, auth BFF actions, lockouts, anti-enumeration.
+- **`DATABASE_SCHEMA.md`** — all four migrations, tables, RLS policies, role-escalation trigger, lockout RPCs, cascades.
+- **`SUBSCRIPTION_ARCHITECTURE.md`** — Free/Pro limits, entitlement rules, payment activation gate, webhook idempotency, cancellation.
+- **`DEPLOYMENT_CHECKLIST.md`** — Vercel/Netlify function routes, env vars, migrations, smoke/security QA.
+- **`SECURITY_AUDIT.md` / `SECURITY_FIXES.md`** — findings, fixes, verification evidence, residual risks.
+- **`PRIVACY_POLICY.md` / `TERMS_OF_SERVICE.md`** — engineering drafts pending legal review.
+- **`PRODUCT_ROADMAP.md`** — implementation classification and recommended next phases.
 
-- **Netlify Drop:** Run `npm run build` and upload `dist/` at `https://app.netlify.com/drop` (deployed live at https://saveyourlife-app.netlify.app/).
-- **Vercel:** Includes `vercel.json` configured for Vite (`npm run build` → `dist/`) with SPA rewrites.
+---
 
-> **Note:** Live camera features (**Barcode** and **Label Check**) require `https://` in production (or `localhost` locally).
+## Deployment (Not Yet Executed)
+
+Both `vercel.json` and `netlify.toml` are configured for static Vite output plus serverless API routes (`/api/auth`, `/api/coach`, `/api/food`, `/api/data`, `/api/billing`) and security headers (CSP, HSTS, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy). Do not deploy until environment variables, Supabase migrations, and QA items in `DEPLOYMENT_CHECKLIST.md` are completed. Live camera features require HTTPS (or localhost).
 
 ---
 
 ## Disclaimer
 
-Calorie, macro, and burned-energy calculations use standard clinical equations (Mifflin-St Jeor, IOM, WHO/AHA, EFSA) for general wellness guidance and are not medical advice.
+Calorie, macro, and burned-energy calculations use standard published equations for general wellness guidance and are not medical advice. OCR and food database results may be inaccurate; always verify packaging labels directly.
