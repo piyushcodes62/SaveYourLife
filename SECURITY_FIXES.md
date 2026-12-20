@@ -12,7 +12,7 @@ This document lists the security and reliability fixes implemented in the curren
 - **Removed client-side fake authentication** (`src/lib/storage.ts`, `src/lib/AuthProvider.tsx`, `src/pages/Login.tsx`):
   - Eliminated localStorage user/password/OTP records (`syl_users_v2`, `syl_session_v2`, `syl_otps_v2`), client-side SHA-256/FNV password hashing, and fake OTP display.
   - Legacy unsafe keys from older builds are purged at startup via `purgeLegacyUnsafeStorage()`.
-- **Server-side Auth BFF** (`server/authHandlers.ts`, `api/auth.ts`, `netlify/functions/auth.ts`, Vite dev middleware):
+- **Server-side Auth BFF** (`server/authHandlers.ts`, `netlify/functions/auth.ts`, Vite dev middleware):
   - Proxies Supabase Auth (GoTrue) endpoints for registration, login, logout, session refresh, email verification, resend, forgot-password, and reset-password.
   - Sets **`HttpOnly; SameSite=Lax; Path=/`** cookies (`syl_at`, `syl_rt`, with `Secure` on HTTPS) so JWTs are never stored in localStorage or exposed to client JS.
   - Enforces same-origin checks (`isSameOriginRequest`) on state-changing requests.
@@ -40,7 +40,7 @@ This document lists the security and reliability fixes implemented in the curren
   - **Pepper hardening:** `hashIdentifier()` now requires `RATE_LIMIT_PEPPER` when `NODE_ENV=production` (fails closed with explicit error), and uses a per-process random 32-byte fallback outside production instead of a hardcoded constant.
   - **Distributed lockouts:** `SupabasePgRateLimitStore` now uses service-role-only RPCs `check_lockout`, `record_auth_failure`, and `clear_auth_lockout` (defined in `20261219130000_security_hardening.sql`) in addition to window/cooldown RPCs, instead of always using per-instance memory for lockouts.
 - **Trusted proxy IP extraction** (`server/http.ts`, `server/adapters.ts`):
-  - Forwarding headers are trusted only when the matching platform is detected (`NETLIFY=true` → `x-nf-client-connection-ip`; `VERCEL=1`/`VERCEL_ENV` → `x-real-ip`/`x-forwarded-for`) or when `TRUSTED_PROXY_IP_HEADER` explicitly names an allowed header. Local/Node requests use the socket `remoteAddress`.
+  - Forwarding headers are trusted only when the hosting platform is detected (`NETLIFY=true` → `x-nf-client-connection-ip`) or when `TRUSTED_PROXY_IP_HEADER` explicitly names an allowed header. Local/Node requests use the socket `remoteAddress`.
   - IP candidates are parsed/validated (IPv4/IPv6 forms), ignoring spoofed or malformed values.
 - **Anti-enumeration**:
   - Login failures return generic `"Invalid email or password."`.
@@ -69,7 +69,7 @@ This document lists the security and reliability fixes implemented in the curren
 - Removed inline `onload` handler from `index.html`; bound Vite dev/preview server to `127.0.0.1:5173` (`strictPort`).
 
 ## 6. HTTP Security Headers & CSP
-- `vercel.json` and `netlify.toml` define `Content-Security-Policy` (tuned for Tesseract OCR workers/CDN, Open Food Facts images/APIs, Google Fonts, and `'wasm-unsafe-eval'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` (camera self only; microphone/geolocation/payment/usb disabled), and `Strict-Transport-Security` (1 year, includeSubDomains).
+- `netlify.toml` defines `Content-Security-Policy` (tuned for Tesseract OCR workers/CDN, Open Food Facts images/APIs, Google Fonts, and `'wasm-unsafe-eval'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` (camera self only; microphone/geolocation/payment/usb disabled), and `Strict-Transport-Security` (1 year, includeSubDomains).
 
 ## 7. Database RLS, Triggers & Schema Hardening
 - **SaaS schema** (`supabase/migrations/20261219120000_saas_freemium_schema.sql`):

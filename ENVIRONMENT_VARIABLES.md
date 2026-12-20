@@ -1,7 +1,7 @@
 # SaveYourLife — Environment Variables Reference
 
-**Last Updated:** 2026-12-19
-Configure these variables in your hosting provider dashboard (Vercel / Netlify) or in a local `.env.local` (never commit `.env`, `.env.local`, or real secrets; see `.env.example`).
+**Last Updated:** 2026-12-20
+Configure these variables in your Netlify dashboard (Site configuration → Environment variables) or in a local `.env.local` (never commit `.env`, `.env.local`, or real secrets; see `.env.example`).
 
 > **Security note:** Never prefix server secrets with `VITE_` — any `VITE_*` variable is bundled into client JavaScript.
 
@@ -24,12 +24,9 @@ Configure these variables in your hosting provider dashboard (Vercel / Netlify) 
 | `RATE_LIMIT_PEPPER` | Server-only (Secret) | **Required in production** (`NODE_ENV=production`) | Secret (32+ random bytes) used to hash email identifiers in rate-limit keys. `hashIdentifier()` throws in production if unset; outside production a per-process random fallback is used. |
 | `UPSTASH_REDIS_REST_URL` | Server | Recommended (production) | Upstash Redis REST URL; highest-priority shared rate-limit backend (takes precedence over Postgres RPC). |
 | `UPSTASH_REDIS_REST_TOKEN` | Server-only (Secret) | Recommended (production) | Upstash Redis REST bearer token. |
-| `TRUSTED_PROXY_IP_HEADER` | Server | Optional | Explicit allowlist for a trusted reverse-proxy client-IP header. Allowed values: `x-forwarded-for`, `x-real-ip`, `x-nf-client-connection-ip`, `x-vercel-forwarded-for`, `cf-connecting-ip`. Only set this when running behind a proxy you control. |
+| `TRUSTED_PROXY_IP_HEADER` | Server | Optional | Explicit allowlist for a trusted reverse-proxy client-IP header. Allowed values: `x-forwarded-for`, `x-real-ip`, `x-nf-client-connection-ip`, `cf-connecting-ip`. Only set this when running behind a proxy you control. |
 
-**Automatic proxy detection:** without `TRUSTED_PROXY_IP_HEADER`, forwarding headers are trusted only on the matching platform:
-- Netlify (`NETLIFY=true`) → `x-nf-client-connection-ip`
-- Vercel (`VERCEL=1` or `VERCEL_ENV` set) → `x-real-ip` (fallback first hop of `x-forwarded-for`)
-- Otherwise the socket `remoteAddress` is used (fallback `127.0.0.1`); spoofed/malformed values are ignored.
+**Automatic proxy detection:** Netlify sets `NETLIFY=true` and supplies the client address in `x-nf-client-connection-ip`, which is trusted automatically. Without Netlify or `TRUSTED_PROXY_IP_HEADER`, forwarding headers are ignored, the socket `remoteAddress` is used (fallback `127.0.0.1`), and spoofed/malformed values are rejected.
 
 ---
 

@@ -84,7 +84,7 @@ test('Auth: CSRF rejects cross-origin POST requests', async () => {
   const res = await handleAuthRequest(
     makeReq({
       query: { action: 'login' },
-      headers: { host: 'saveyourlife.vercel.app', origin: 'https://evil.example' },
+      headers: { host: 'saveyourlife.netlify.app', origin: 'https://evil.example' },
       body: { email: 'alice@example.com', password: 'Password123!' },
     }),
     { config: MOCK_CFG, rateLimit: store },
@@ -522,7 +522,7 @@ test('Storage hardening: prototype pollution resistance, corrupted data recovery
 });
 
 test('HTTP: spoofed forwarding headers are ignored unless a trusted proxy is configured', () => {
-  const envKeys = ['VERCEL', 'VERCEL_ENV', 'NETLIFY', 'TRUSTED_PROXY_IP_HEADER'] as const;
+  const envKeys = ['NETLIFY', 'TRUSTED_PROXY_IP_HEADER'] as const;
   const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   for (const k of envKeys) delete process.env[k];
   try {
@@ -543,13 +543,6 @@ test('HTTP: spoofed forwarding headers are ignored unless a trusted proxy is con
     assert.equal(extractClientIp({ 'x-forwarded-for': '1.2.3.4, 10.0.0.1' }, '10.0.0.1'), '1.2.3.4');
     assert.equal(extractClientIp({ 'x-forwarded-for': 'bad' }, '10.0.0.1'), '10.0.0.1');
     delete process.env.TRUSTED_PROXY_IP_HEADER;
-
-    process.env.VERCEL = '1';
-    assert.equal(
-      extractClientIp({ 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '1.2.3.4' }, '10.0.0.1'),
-      '198.51.100.7',
-    );
-    delete process.env.VERCEL;
 
     process.env.NETLIFY = 'true';
     assert.equal(

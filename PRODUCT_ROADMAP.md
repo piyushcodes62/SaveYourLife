@@ -17,7 +17,7 @@
 - **Data endpoint hardening**: UUID validation/idempotent meal upsert, saved-food 250 quota, analytics metadata allowlist, fail-closed account deletion with cascade, admin metrics using the entitlement evaluator. Covered by mocked route tests.
 - **Billing backend logic** (`server/billingHandler.ts`): complete activation-config gate, checkout/cancel timeouts, Razorpay HMAC-SHA256 webhook verification, content-hash event ID fallback, atomic duplicate handling (409/23505), compensating rollback on failed subscription write, cancel works while sales are paused. Covered by mocked tests (live Razorpay sandbox not run).
 - **AI/Food proxies**: server-owned keys, `DEMO_KEY` rejection, quota enforcement, graceful local/OFF fallback, consent-gated AI meal context. Covered by mocked tests.
-- **Security headers/CSP** in `vercel.json` and `netlify.toml`; Vite bound to `127.0.0.1`; inline handler removed.
+- **Security headers/CSP** in `netlify.toml`; Vite bound to `127.0.0.1`; inline handler removed.
 - **Dependencies**: `npm audit` 0 vulnerabilities after toolchain updates.
 - **Legal/product docs**: `PRIVACY_POLICY.md`, `TERMS_OF_SERVICE.md`, `SECURITY_AUDIT.md`, `SECURITY_FIXES.md`, `DATABASE_SCHEMA.md`, `SUBSCRIPTION_ARCHITECTURE.md`, `AUTHENTICATION_SETUP.md`, `ENVIRONMENT_VARIABLES.md`, `DEPLOYMENT_CHECKLIST.md`, `PRODUCT_ROADMAP.md` aligned with implementation.
 

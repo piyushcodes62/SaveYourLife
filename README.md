@@ -2,7 +2,7 @@
 
 **Precision Nutrition, Barcode & Label Scanner, and AI Wellness Coach** — now with a Supabase Auth + PostgreSQL BFF, server-enforced Free/Pro entitlements, and privacy-safe analytics.
 
-> **Project status:** In-progress SaaS hardening on top of the original local-first app (`f14b1dc`). Security, entitlement, billing-gating, offline-sync, and accessibility work is implemented and covered by local tests/build, but external integrations (live Supabase/PostgreSQL RLS, email delivery, Razorpay, Groq, USDA) have **not** been live-tested and payments remain disabled until owner approval. No commit, push, or deployment has been made from this working tree.
+> **Project status:** Deployed to Netlify at https://saveyourlife-app.netlify.app. The redesigned app (purple/black/red cosmic theme, interactive 3D galaxy landing, ₹29/month & ₹199/year Pro pricing) runs in local-first/demo mode. Security, entitlement, billing-gating, offline-sync, and accessibility work is implemented and covered by local tests/build, but external integrations (live Supabase/PostgreSQL RLS, email delivery, Razorpay, Groq, USDA) have **not** been live-tested, live auth/account endpoints return `503 AUTH_NOT_CONFIGURED`, and payments remain disabled until owner approval and credentials are configured.
 
 ---
 
@@ -33,7 +33,7 @@
 
 - **Frontend:** React 18, TypeScript 5.6, Vite 7, Tailwind CSS 3, Framer Motion, Lucide React
 - **Scanning & OCR:** `@zxing/library`, `tesseract.js`
-- **Backend/BFF:** Node serverless handlers (`api/*.ts` for Vercel, `netlify/functions/*.ts` for Netlify, shared `server/*.ts`), Supabase Auth + PostgreSQL (RLS), `@supabase/supabase-js` (server-side), optional Upstash Redis or Postgres RPC rate limiting, optional Groq/USDA proxies, Razorpay-ready billing logic.
+- **Backend/BFF:** Netlify Functions (`netlify/functions/*.ts`, shared `server/*.ts`), Supabase Auth + PostgreSQL (RLS), `@supabase/supabase-js` (server-side), optional Upstash Redis or Postgres RPC rate limiting, optional Groq/USDA proxies, Razorpay-ready billing logic.
 - **Tests:** Node built-in test runner (`node --test tests/*.test.ts`).
 
 ---
@@ -42,8 +42,7 @@
 
 ```text
 project/
-├── api/                      # Vercel serverless entry points (auth, coach, food, data, billing)
-├── netlify/functions/        # Netlify function entry points (mirror)
+├── netlify/functions/        # Netlify Function entry points (auth, coach, food, data, billing)
 ├── server/                   # Shared BFF logic: authHandlers, coachHandler, foodHandler,
 │                             # dataHandler, billingHandler, entitlements, rateLimit,
 │                             # http, validation, supabaseServer, adapters
@@ -60,7 +59,7 @@ project/
 │   ├── functions/coach/      # Optional Supabase Edge Function
 │   └── migrations/           # 4 migrations (initial, align, SaaS schema, security hardening)
 ├── tests/security.test.ts    # 19 unit/mocked route tests
-├── vercel.json / netlify.toml # Functions/redirects + CSP/security headers
+├── netlify.toml              # Functions, redirects + CSP/security headers
 ├── vite.config.ts            # Binds 127.0.0.1:5173; mounts API middleware in dev
 └── .env.example
 ```
@@ -97,16 +96,18 @@ Open `http://127.0.0.1:5173`. With no Supabase environment configured, account e
 - **`AUTHENTICATION_SETUP.md`** — Supabase Auth setup, email templates, SMTP, auth BFF actions, lockouts, anti-enumeration.
 - **`DATABASE_SCHEMA.md`** — all four migrations, tables, RLS policies, role-escalation trigger, lockout RPCs, cascades.
 - **`SUBSCRIPTION_ARCHITECTURE.md`** — Free/Pro limits, entitlement rules, payment activation gate, webhook idempotency, cancellation.
-- **`DEPLOYMENT_CHECKLIST.md`** — Vercel/Netlify function routes, env vars, migrations, smoke/security QA.
+- **`DEPLOYMENT_CHECKLIST.md`** — Netlify function routes, env vars, migrations, smoke/security QA.
 - **`SECURITY_AUDIT.md` / `SECURITY_FIXES.md`** — findings, fixes, verification evidence, residual risks.
 - **`PRIVACY_POLICY.md` / `TERMS_OF_SERVICE.md`** — engineering drafts pending legal review.
 - **`PRODUCT_ROADMAP.md`** — implementation classification and recommended next phases.
 
 ---
 
-## Deployment (Not Yet Executed)
+## Deployment (Netlify)
 
-Both `vercel.json` and `netlify.toml` are configured for static Vite output plus serverless API routes (`/api/auth`, `/api/coach`, `/api/food`, `/api/data`, `/api/billing`) and security headers (CSP, HSTS, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy). Do not deploy until environment variables, Supabase migrations, and QA items in `DEPLOYMENT_CHECKLIST.md` are completed. Live camera features require HTTPS (or localhost).
+Live production: https://saveyourlife-app.netlify.app
+
+`netlify.toml` configures the static Vite output (`npm run build` → `dist`) plus Netlify Functions for `/api/auth`, `/api/coach`, `/api/food`, `/api/data`, and `/api/billing`, with CSP, HSTS, X-Frame-Options, nosniff, Referrer-Policy, and Permissions-Policy headers. Deploy via Netlify's Git integration or `npx netlify-cli deploy --prod`. Configure production environment variables and complete the Supabase migrations (see `DEPLOYMENT_CHECKLIST.md`) before enabling live auth or payments. Live camera features require HTTPS (or localhost).
 
 ---
 

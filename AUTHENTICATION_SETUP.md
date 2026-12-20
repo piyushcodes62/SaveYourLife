@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-12-19
 
-SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` on Vercel and Netlify, with matching Vite dev middleware) for real email verification, password hashing, session management, and password reset, paired with **server-side rate limiting and lockouts** (`server/rateLimit.ts`).
+SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` on Netlify Functions, with matching Vite dev middleware) for real email verification, password hashing, session management, and password reset, paired with **server-side rate limiting and lockouts** (`server/rateLimit.ts`).
 
 > **Live status:** The BFF and rate-limit logic are implemented and covered by mocked unit/route tests (`tests/security.test.ts`, 19 passing). Live Supabase email delivery, GoTrue endpoints, and Postgres RPCs have **not been executed against a provisioned project** in this environment.
 
@@ -91,7 +91,7 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory fallback (dev/single-instance).
 - **Pepper:** In production (`NODE_ENV=production`), `RATE_LIMIT_PEPPER` is **mandatory**; `hashIdentifier()` throws if it is missing (auth fails closed). Outside production, a per-process random 32-byte fallback is used (no hardcoded pepper).
 - **Shared rate limits & lockouts:** Upstash uses REST with a 3-second AbortController timeout. The Postgres backend calls service-role-only RPCs `check_rate_limit`, `check_lockout`, `record_auth_failure`, and `clear_auth_lockout` (created by migrations 3 and 4) with 3-second timeouts, sharing both window counters and lockout state across instances. If the shared backend is unreachable, the code falls back to per-instance memory, which is weaker across serverless instances — configure Upstash or the service role key in production.
-- **Client IP:** forwarding headers are trusted only on the matching platform (Vercel/Netlify) or via an explicit `TRUSTED_PROXY_IP_HEADER` allowlist; otherwise socket `remoteAddress` is used. See `ENVIRONMENT_VARIABLES.md`.
+- **Client IP:** on Netlify (`NETLIFY=true`), `x-nf-client-connection-ip` is trusted automatically; otherwise forwarding headers are used only via an explicit `TRUSTED_PROXY_IP_HEADER` allowlist, and the socket `remoteAddress` is used as the fallback. See `ENVIRONMENT_VARIABLES.md`.
 
 ---
 

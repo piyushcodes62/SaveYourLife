@@ -27,7 +27,7 @@ export default tseslint.config(
   },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
-    files: ['server/**/*.ts', 'api/**/*.ts', 'netlify/**/*.ts', 'tests/**/*.ts', 'vite.config.ts'],
+    files: ['server/**/*.ts', 'netlify/**/*.ts', 'tests/**/*.ts', 'vite.config.ts'],
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.node,

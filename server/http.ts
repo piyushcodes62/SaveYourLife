@@ -60,14 +60,12 @@ function trustedProxyHeaderName(): string | null {
       'x-forwarded-for',
       'x-real-ip',
       'x-nf-client-connection-ip',
-      'x-vercel-forwarded-for',
       'cf-connecting-ip',
     ]);
     return allowed.has(explicit) ? explicit : null;
   }
   // Trust provider-set headers only on the matching hosting platform.
   if (process.env.NETLIFY === 'true') return 'x-nf-client-connection-ip';
-  if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) return 'x-real-ip';
   return null;
 }
 
