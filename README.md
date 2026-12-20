@@ -1,8 +1,22 @@
 # SaveYourLife
 
-**Precision Nutrition, Barcode & Label Scanner, and AI Wellness Coach** — now with a Supabase Auth + PostgreSQL BFF, server-enforced Free/Pro entitlements, and privacy-safe analytics.
+**Build Healthier Habits. Understand Your Nutrition.**
 
-> **Project status:** Deployed to Netlify at https://saveyourlife-app.netlify.app. The redesigned app (purple/black/red cosmic theme, interactive 3D galaxy landing, ₹29/month & ₹199/year Pro pricing) runs in local-first/demo mode. Security, entitlement, billing-gating, offline-sync, and accessibility work is implemented and covered by local tests/build, but external integrations (live Supabase/PostgreSQL RLS, email delivery, Razorpay, Groq, USDA) have **not** been live-tested, live auth/account endpoints return `503 AUTH_NOT_CONFIGURED`, and payments remain disabled until owner approval and credentials are configured.
+SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness companion — now with a cosmic purple/black/red dark theme, an interactive 3D galaxy landing page, transparent Free/Pro pricing, and a Supabase-ready server BFF.
+
+**Live app (Netlify):** https://saveyourlife-app.netlify.app
+
+> **Project status:** Deployed to Netlify and running in local-first/demo mode. The redesigned app (cosmic dark theme, interactive galaxy landing, ₹29/month & ₹199/year Pro pricing) is covered by local tests and build checks. Live external integrations (Supabase Auth/PostgreSQL RLS, email delivery, Razorpay, Groq, USDA) are **not configured yet**, so live auth/account endpoints truthfully return `503 AUTH_NOT_CONFIGURED` and checkout remains disabled (`PAYMENTS_ENABLED=false`) until owner approval and credentials are added.
+
+---
+
+## Highlights
+
+- **Cosmic dark UI** — dark-only semantic palette (black-violet canvas, purple primary, crimson danger accents), Inter body text, Manrope headings, Lucide icons, and `prefers-reduced-motion` support.
+- **Interactive 3D galaxy landing** — dependency-free Canvas 2D spiral galaxy with pointer tilt/parallax, click bursts, and scroll-driven falling stars in either direction. Respects reduced motion with a static frame.
+- **Clear Free/Pro pricing** — ₹29/month or ₹199/year proposed launch pricing (annual ≈ ₹17/month, ~43% savings), shown consistently across the landing page, pricing page, pricing modal, backend config, and docs.
+- **Privacy-first nutrition tooling** — barcode scanning (`@zxing/library`) and on-device label OCR (`tesseract.js`) run locally; OCR images never leave the device.
+- **Truthful integration states** — unconfigured Supabase, Razorpay, Groq, or USDA features fail closed or degrade gracefully; demo mode is an explicit local-only sandbox.
 
 ---
 
@@ -26,6 +40,19 @@
   - Local cache in `localStorage` with validation/prototype-pollution guards; signed-in writes queue in a per-user persistent outbox (`syl_sync_outbox_v1_<userId>`), retry on reconnect, and show a pending-sync banner with manual Retry.
 - **Privacy, Export & Deletion**
   - Settings: JSON export, re-sync local cache (signed-in) / reset demo data, permanent account deletion with fail-closed server confirmation; public marketing/legal pages and consent-controlled analytics.
+- **Accessible & Responsive**
+  - Keyboard-accessible dialogs/menus, visible focus states, reduced-motion fallbacks, and responsive layouts across mobile and desktop breakpoints.
+
+---
+
+## Pricing (Proposed Launch)
+
+| Plan | Price | Highlights |
+| --- | --- | --- |
+| **Free** | ₹0 forever | Daily nutrition & macro dashboard, food search/barcode/label OCR, water/weight/sleep/steps tracking, 14-day progress history, 5 AI coach chats/day. |
+| **Pro** | **₹29/month** or **₹199/year** | Everything in Free plus 365-day history, 50 AI chats/day, 250 saved foods, personalized diet & allergen-aware meal planner, and weekly/monthly CSV analytics exports. |
+
+Annual billing works out to about **₹17/month (~43% less than 12 monthly payments)**. Checkout is intentionally disabled until payment integration approval: the UI displays “Upgrade to Pro · Pending approval”.
 
 ---
 
@@ -34,7 +61,7 @@
 - **Frontend:** React 18, TypeScript 5.6, Vite 7, Tailwind CSS 3, Framer Motion, Lucide React
 - **Scanning & OCR:** `@zxing/library`, `tesseract.js`
 - **Backend/BFF:** Netlify Functions (`netlify/functions/*.ts`, shared `server/*.ts`), Supabase Auth + PostgreSQL (RLS), `@supabase/supabase-js` (server-side), optional Upstash Redis or Postgres RPC rate limiting, optional Groq/USDA proxies, Razorpay-ready billing logic.
-- **Tests:** Node built-in test runner (`node --test tests/*.test.ts`).
+- **Tests:** Node built-in test runner (`node --test tests/*.test.ts`)
 
 ---
 
@@ -48,8 +75,7 @@ project/
 │                             # http, validation, supabaseServer, adapters
 ├── src/
 │   ├── App.tsx               # Shell, routing/popstate, settings, sync banner, reminders
-│   ├── components/           # CoachCard, ExerciseSuggestion, HealthyKeyPoints,
-│   │                         # ProductInstructionCards, PricingModal, PrivacyModal
+│   ├── components/           # GalaxyBackdrop, PricingModal, CoachCard, ui primitives, etc.
 │   ├── lib/                  # auth.tsx, authContext.ts, AuthProvider.tsx, sync.ts, storage.ts,
 │   │                         # nutrition.ts, food.ts, foodDb.ts, coach.ts, labelParser.ts,
 │   │                         # productGuidance.ts, types.ts
@@ -68,25 +94,39 @@ project/
 
 ## Getting Started Locally
 
-**Prerequisites:** Node.js 18+ and npm. (In Windows PowerShell, use `npm.cmd` if script execution is restricted.)
+**Prerequisites:** Node.js 22+ and npm. (In Windows PowerShell, use `npm.cmd` if script execution is restricted.)
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. With no Supabase environment configured, account endpoints return `503 AUTH_NOT_CONFIGURED` — use **Try Demo Profile** for full local exploration.
+Open `http://127.0.0.1:5173`. With no Supabase environment configured, account endpoints return `503 AUTH_NOT_CONFIGURED` — use **Try Demo Profile** for full local exploration of the dashboard, food search, scanner, label check, progress, and pricing flows.
 
 ### Available Scripts
 
 | Command | Description |
 | --- | --- |
 | `npm run dev` | Start Vite dev server (`127.0.0.1:5173`) with local `/api/*` middleware |
-| `npm run build` | Type-check/build production bundle into `dist/` |
+| `npm run build` | Build production bundle into `dist/` |
 | `npm run preview` | Preview `dist/` locally |
 | `npm run typecheck` | `tsc --noEmit` for app and node configs |
 | `npm run lint` | ESLint across the project |
 | `npm test` | Run `tests/security.test.ts` (Node test runner) |
+
+---
+
+## Deployment (Netlify)
+
+**Live production:** https://saveyourlife-app.netlify.app
+
+`netlify.toml` configures:
+
+- Build command `npm run build`, publish directory `dist`, and functions directory `netlify/functions` (esbuild bundler).
+- API redirects for `/api/auth`, `/api/auth/*`, `/api/coach`, `/api/food`, `/api/food/*`, `/api/data`, `/api/billing`, `/api/billing/*` to the matching Netlify Function, plus SPA fallback `/* → /index.html`.
+- Security headers: `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Strict-Transport-Security`.
+
+Deploy through Netlify's Git integration or Netlify CLI (`npx netlify-cli deploy --prod`). Before enabling live auth or payments, set the production environment variables in Netlify, apply the SQL migrations in `supabase/migrations/`, and complete the smoke/security checks in `DEPLOYMENT_CHECKLIST.md`. Live camera/scanning features require HTTPS (or localhost).
 
 ---
 
@@ -100,14 +140,6 @@ Open `http://127.0.0.1:5173`. With no Supabase environment configured, account e
 - **`SECURITY_AUDIT.md` / `SECURITY_FIXES.md`** — findings, fixes, verification evidence, residual risks.
 - **`PRIVACY_POLICY.md` / `TERMS_OF_SERVICE.md`** — engineering drafts pending legal review.
 - **`PRODUCT_ROADMAP.md`** — implementation classification and recommended next phases.
-
----
-
-## Deployment (Netlify)
-
-Live production: https://saveyourlife-app.netlify.app
-
-`netlify.toml` configures the static Vite output (`npm run build` → `dist`) plus Netlify Functions for `/api/auth`, `/api/coach`, `/api/food`, `/api/data`, and `/api/billing`, with CSP, HSTS, X-Frame-Options, nosniff, Referrer-Policy, and Permissions-Policy headers. Deploy via Netlify's Git integration or `npx netlify-cli deploy --prod`. Configure production environment variables and complete the Supabase migrations (see `DEPLOYMENT_CHECKLIST.md`) before enabling live auth or payments. Live camera features require HTTPS (or localhost).
 
 ---
 
