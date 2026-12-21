@@ -1,10 +1,10 @@
 # SaveYourLife — Authentication Setup Guide
 
-**Last Updated:** 2026-12-19
+**Last Updated:** 2026-12-21
 
 SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` on Netlify Functions, with matching Vite dev middleware) for real email verification, password hashing, session management, and password reset, paired with **server-side rate limiting and lockouts** (`server/rateLimit.ts`).
 
-> **Live status:** The BFF and rate-limit logic are implemented and covered by mocked unit/route tests (`tests/security.test.ts`, 19 passing). Live Supabase email delivery, GoTrue endpoints, and Postgres RPCs have **not been executed against a provisioned project** in this environment.
+> **Live status (2026-12-21):** Supabase Auth is live in production (project `saveyourlife-app`, ref `ushmlihvydccqzblyjdo`, West EU Ireland) with Confirm email ON, email provider ON, minimum password length 8 with letters + digits, 6-digit OTP length, anonymous sign-ins/manual linking OFF, Site URL `https://saveyourlife-app.netlify.app`, and redirect URLs for production plus local dev. All four migrations are applied and Netlify production env vars are configured. **77 live checks passed** (60/60 end-to-end + 17/17 OTP/reset) covering login/logout, unverified-email blocking, verification via `token_hash` and 6-digit OTP, password reset via recovery OTP/`accessToken` with global session invalidation, Postgres RPC lockouts/cooldowns, RLS isolation, entitlements, analytics, and account deletion. **Remaining limitation:** custom SMTP is not configured; Supabase's default sender is rate-limited (a live public signup probe returned `over_email_send_rate_limit`), so verification/reset email delivery to external inboxes is not verified. Configure custom SMTP before public launch.
 
 ---
 
@@ -20,26 +20,26 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 
 ---
 
-## 2. Required Supabase Configuration (Manual Steps)
+## 2. Supabase Configuration (Completed & Remaining)
 
-1. **Create/activate a Supabase project** at https://supabase.com/dashboard (the stale `.env` hostname from the original prototype no longer resolves).
-2. **Enable Email Authentication & Verification**:
-   - **Authentication → Providers → Email**: Enable Email provider; enable **Confirm email** (required so unverified users cannot sign in); set minimum password length to `8`.
-3. **Configure Site URL & Redirect URLs**:
-   - **Authentication → URL Configuration**: set **Site URL** to your production URL.
-   - Add **Redirect URLs**: `http://localhost:5173/**`, `https://<your-domain>/**` (and any preview domains).
-4. **Email Templates (Verification & Reset Password)**:
-   - **Confirm signup**: default `{{ .ConfirmationURL }}` works; you can also support 6-digit OTP entry via `{{ .Token }}` or `{{ .SiteURL }}/?auth=verify&token_hash={{ .TokenHash }}&type=signup`.
-   - **Reset password**: default `{{ .ConfirmationURL }}` works (`redirect_to` sends `?auth=reset` + token), or `{{ .SiteURL }}/?auth=reset&token_hash={{ .TokenHash }}&type=recovery` (optionally `{{ .Token }}` for recovery OTP).
-5. **Configure Custom SMTP (recommended for production)**: Supabase's built-in sender has a low hourly limit; connect a provider such as Resend, Brevo, or Postmark under **Project Settings → Authentication → SMTP Settings**.
-6. **Apply Database Migrations (required for persistence, RLS, lockouts, billing)**:
-   - Run the four SQL files in `supabase/migrations/` **in order** (SQL Editor or Supabase CLI):
-     1. `20261112125146_create_initial_schema.sql`
-     2. `20261217100000_align_schema_and_security.sql`
-     3. `20261219120000_saas_freemium_schema.sql`
-     4. `20261219130000_security_hardening.sql`
-   - These are **not yet applied/tested against a live database**; verify RLS, the profile role trigger, `ai_usage_logs` write denial, and lockout RPCs with two real test accounts (see `DEPLOYMENT_CHECKLIST.md`).
-7. **Server environment**: set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` (the service role is required for account deletion, AI usage logging, analytics/billing writes, admin metrics, and Postgres rate-limit/lockout RPCs).
+1. **Supabase project — DONE:** Project `saveyourlife-app` (`ushmlihvydccqzblyjdo`, West EU Ireland) is active and healthy; the earlier paused prototype project was left untouched.
+2. **Email Authentication & Verification — DONE:**
+   - **Authentication → Providers → Email**: Enable Email provider ON; **Confirm email** ON; anonymous sign-ins OFF; manual linking OFF.
+   - **Passwords:** minimum length `8`; password requirements set to **Letters and digits** (matches server `validatePasswordPolicy`: 8–128 chars, at least one letter and one digit).
+   - **OTP:** `MAILER_OTP_LENGTH=6` to match the app's `^\d{6}$` OTP validation; `MAILER_OTP_EXP=3600`.
+3. **Site URL & Redirect URLs — DONE:**
+   - **Authentication → URL Configuration**: Site URL `https://saveyourlife-app.netlify.app`.
+   - Redirect URLs: `https://saveyourlife-app.netlify.app/**`, `http://localhost:5173/**`, `http://127.0.0.1:5173/**`.
+4. **Email Templates — default link flow works:**
+   - Default **Confirm signup** `{{ .ConfirmationURL }}` redirects to `/?auth=verify` and the app verifies the returned session; **Reset password** redirects to `/?auth=reset` with recovery tokens. Admin-generated `token_hash` links were live-tested.
+   - Optional: include `{{ .Token }}` in the templates to also show the 6-digit OTP in emails (the app's verify/reset screens accept a 6-digit code via `/api/auth?action=verify-email` or `reset-password`).
+5. **Custom SMTP — NOT CONFIGURED (required before public launch):** Supabase's built-in sender remains active (`smtp_host=default`). It has a low sending rate limit (live probe observed `over_email_send_rate_limit`) and is not reliable for arbitrary external recipients. Connect Resend/Brevo/Postmark/etc. under **Project Settings → Authentication → SMTP Settings**, then test real signup/reset emails end-to-end.
+6. **Database Migrations — DONE:** All four SQL files were applied in order to the live project and verified on 2026-12-21 (tables, RLS policies, profile role trigger on INSERT/UPDATE, `ai_usage_logs` write denial, saved-food checks, service-role lockout RPCs, cascades):
+   1. `20261112125146_create_initial_schema.sql`
+   2. `20261217100000_align_schema_and_security.sql`
+   3. `20261219120000_saas_freemium_schema.sql`
+   4. `20261219130000_security_hardening.sql`
+7. **Server environment — DONE:** Netlify production has `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `RATE_LIMIT_PEPPER` configured (values not committed). Service role is required for account deletion, AI usage logging, analytics/billing writes, admin metrics, and Postgres rate-limit/lockout RPCs.
 
 ---
 
@@ -51,10 +51,10 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 | `register` | Creates a Supabase user, sends verification email; returns `201 { ok: true, verificationRequired: true }` with a generic message (no session issued; duplicates normalized to the same shape to prevent enumeration). |
 | `login` | Signs in only verified accounts; unverified → `403 EMAIL_NOT_VERIFIED`; failures are uniform (`Invalid email or password.`); sets HttpOnly cookies on success. |
 | `session` | Returns public user or `authenticated: false` (no `me` action). |
-| `verify-email` | Accepts verification `token_hash`/callback token or 6-digit email OTP; lockout after 5 failures. |
+| `verify-email` | Accepts verification `token_hash`/callback token (`accessToken` + `refreshToken`) or 6-digit email OTP; lockout after 5 failures. |
 | `resend-verification` | Uniform response + per-email cooldown. |
 | `forgot-password` | Uniform response + per-email cooldown; sends Supabase recovery email. |
-| `reset-password` | Accepts single-use `token_hash` or recovery OTP; enforces password policy; invalidates global sessions and clears cookies. |
+| `reset-password` | Accepts single-use `token_hash`, recovery `accessToken`, or recovery OTP; enforces password policy; invalidates global sessions and clears cookies. |
 | `logout` | Revokes Supabase session and clears auth cookies. |
 
 - State-changing requests require same-origin (`Origin`/`Sec-Fetch-Site`/host validation).
@@ -89,7 +89,8 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 
 ### Backends & Production Requirements
 Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory fallback (dev/single-instance).
-- **Pepper:** In production (`NODE_ENV=production`), `RATE_LIMIT_PEPPER` is **mandatory**; `hashIdentifier()` throws if it is missing (auth fails closed). Outside production, a per-process random 32-byte fallback is used (no hardcoded pepper).
+- **Production active backend (verified 2026-12-21):** Netlify production uses **Supabase Postgres RPCs** because `SUPABASE_SERVICE_ROLE_KEY` is configured and Upstash is absent. Live checks verified 5-failure login lockout (`429`, `Retry-After: 900`) and 60-second forgot-password cooldown (`429`) through this backend.
+- **Pepper:** In production (`NODE_ENV=production`), `RATE_LIMIT_PEPPER` is **mandatory** and is configured in Netlify; `hashIdentifier()` throws if it is missing (auth fails closed). Outside production, a per-process random 32-byte fallback is used (no hardcoded pepper).
 - **Shared rate limits & lockouts:** Upstash uses REST with a 3-second AbortController timeout. The Postgres backend calls service-role-only RPCs `check_rate_limit`, `check_lockout`, `record_auth_failure`, and `clear_auth_lockout` (created by migrations 3 and 4) with 3-second timeouts, sharing both window counters and lockout state across instances. If the shared backend is unreachable, the code falls back to per-instance memory, which is weaker across serverless instances — configure Upstash or the service role key in production.
 - **Client IP:** on Netlify (`NETLIFY=true`), `x-nf-client-connection-ip` is trusted automatically; otherwise forwarding headers are used only via an explicit `TRUSTED_PROXY_IP_HEADER` allowlist, and the socket `remoteAddress` is used as the fallback. See `ENVIRONMENT_VARIABLES.md`.
 
@@ -106,13 +107,13 @@ Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory fal
 
 | Variable | Required? | Purpose |
 | --- | --- | --- |
-| `SUPABASE_URL` | Required for live auth/data | Supabase project URL |
-| `SUPABASE_ANON_KEY` | Required for live auth/data | Public anon key used by `/api/auth` and RLS-scoped data calls |
-| `SUPABASE_SERVICE_ROLE_KEY` | Required for deletion/billing/AI-logging/admin/RPCs | Service-role operations server-side only |
-| `RATE_LIMIT_PEPPER` | **Required in production** | Secret pepper for identifier hashing |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Recommended (production) | Shared Upstash Redis rate limiting |
+| `SUPABASE_URL` | Required for live auth/data (**configured in Netlify**) | Supabase project URL |
+| `SUPABASE_ANON_KEY` | Required for live auth/data (**configured in Netlify**) | Public anon key used by `/api/auth` and RLS-scoped data calls |
+| `SUPABASE_SERVICE_ROLE_KEY` | Required for deletion/billing/AI-logging/admin/RPCs (**configured in Netlify**) | Service-role operations server-side only |
+| `RATE_LIMIT_PEPPER` | **Required in production** (**configured in Netlify**) | Secret pepper for identifier hashing |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Optional (not configured) | Shared Upstash Redis rate limiting; takes priority over Postgres RPC |
 | `TRUSTED_PROXY_IP_HEADER` | Optional | Explicit trusted proxy header allowlist |
-| `GROQ_API_KEY` | Optional | Enables live Groq AI Coach via `/api/coach` |
-| `USDA_API_KEY` | Optional | Enables USDA FoodData Central via `/api/food` |
+| `GROQ_API_KEY` | Optional (not configured) | Enables live Groq AI Coach via `/api/coach`; falls back to local coach |
+| `USDA_API_KEY` | Optional (not configured) | Enables USDA FoodData Central via `/api/food`; falls back to Local DB + OFF |
 
 Full list: `ENVIRONMENT_VARIABLES.md` and `.env.example`.

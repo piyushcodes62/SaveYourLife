@@ -2,11 +2,11 @@
 
 **Build Healthier Habits. Understand Your Nutrition.**
 
-SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness companion — now with a cosmic purple/black/red dark theme, an interactive 3D galaxy landing page, transparent Free/Pro pricing, and a Supabase-ready server BFF.
+SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness companion — now with a cosmic purple/black/red dark theme, an interactive 3D galaxy landing page, transparent Free/Pro pricing, and a Supabase-backed server BFF.
 
 **Live app (Netlify):** https://saveyourlife-app.netlify.app
 
-> **Project status:** Deployed to Netlify and running in local-first/demo mode. The redesigned app (cosmic dark theme, interactive galaxy landing, ₹29/month & ₹199/year Pro pricing) is covered by local tests and build checks. Live external integrations (Supabase Auth/PostgreSQL RLS, email delivery, Razorpay, Groq, USDA) are **not configured yet**, so live auth/account endpoints truthfully return `503 AUTH_NOT_CONFIGURED` and checkout remains disabled (`PAYMENTS_ENABLED=false`) until owner approval and credentials are added.
+> **Project status (2026-12-21):** Live on Netlify with the cosmic redesign, interactive galaxy landing, and ₹29/month & ₹199/year Pro pricing. Supabase Auth and PostgreSQL (project `saveyourlife-app`) are provisioned with all four migrations applied and production environment variables configured; **77 live checks passed** covering verification via `token_hash` and 6-digit OTP, password reset with global session invalidation, Postgres-backed lockouts/cooldowns, RLS tenant isolation, server-enforced Free entitlements, analytics, and cascading account deletion. **Payments remain intentionally disabled** (`PAYMENTS_ENABLED=false`; Razorpay not configured) — checkout truthfully returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro. **Not configured:** custom SMTP (Supabase's default sender is rate-limited, so public signup/reset email delivery to external inboxes is not launch-ready), Groq, and USDA; Coach and USDA degrade truthfully to local mode.
 
 ---
 
@@ -16,7 +16,7 @@ SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness
 - **Interactive 3D galaxy landing** — dependency-free Canvas 2D spiral galaxy with pointer tilt/parallax, click bursts, and scroll-driven falling stars in either direction. Respects reduced motion with a static frame.
 - **Clear Free/Pro pricing** — ₹29/month or ₹199/year proposed launch pricing (annual ≈ ₹17/month, ~43% savings), shown consistently across the landing page, pricing page, pricing modal, backend config, and docs.
 - **Privacy-first nutrition tooling** — barcode scanning (`@zxing/library`) and on-device label OCR (`tesseract.js`) run locally; OCR images never leave the device.
-- **Truthful integration states** — unconfigured Supabase, Razorpay, Groq, or USDA features fail closed or degrade gracefully; demo mode is an explicit local-only sandbox.
+- **Truthful integration states** — Supabase Auth/PostgreSQL RLS is live; unconfigured Razorpay, custom SMTP, Groq, or USDA features fail closed or degrade gracefully; demo mode is an explicit local-only sandbox.
 
 ---
 
@@ -60,7 +60,7 @@ Annual billing works out to about **₹17/month (~43% less than 12 monthly payme
 
 - **Frontend:** React 18, TypeScript 5.6, Vite 7, Tailwind CSS 3, Framer Motion, Lucide React
 - **Scanning & OCR:** `@zxing/library`, `tesseract.js`
-- **Backend/BFF:** Netlify Functions (`netlify/functions/*.ts`, shared `server/*.ts`), Supabase Auth + PostgreSQL (RLS), `@supabase/supabase-js` (server-side), optional Upstash Redis or Postgres RPC rate limiting, optional Groq/USDA proxies, Razorpay-ready billing logic.
+- **Backend/BFF:** Netlify Functions (`netlify/functions/*.ts`, shared `server/*.ts`), live Supabase Auth + PostgreSQL (RLS), `@supabase/supabase-js` (server-side), shared rate limiting via Supabase Postgres RPCs (optional Upstash Redis supported), optional Groq/USDA proxies, Razorpay-ready billing logic (disabled by default).
 - **Tests:** Node built-in test runner (`node --test tests/*.test.ts`)
 
 ---
@@ -126,7 +126,7 @@ Open `http://127.0.0.1:5173`. With no Supabase environment configured, account e
 - API redirects for `/api/auth`, `/api/auth/*`, `/api/coach`, `/api/food`, `/api/food/*`, `/api/data`, `/api/billing`, `/api/billing/*` to the matching Netlify Function, plus SPA fallback `/* → /index.html`.
 - Security headers: `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Strict-Transport-Security`.
 
-Deploy through Netlify's Git integration or Netlify CLI (`npx netlify-cli deploy --prod`). Before enabling live auth or payments, set the production environment variables in Netlify, apply the SQL migrations in `supabase/migrations/`, and complete the smoke/security checks in `DEPLOYMENT_CHECKLIST.md`. Live camera/scanning features require HTTPS (or localhost).
+Deploy through Netlify's Git integration or Netlify CLI (`npx netlify-cli deploy --prod`). The production Supabase project is provisioned, migrations are applied, and Netlify environment variables are configured. Remaining external setup: a custom SMTP provider for reliable verification/reset email delivery, optional `GROQ_API_KEY`/`USDA_API_KEY`/Upstash credentials, and Razorpay (intentionally deferred; leave `PAYMENTS_ENABLED=false`). Live camera/scanning features require HTTPS (or localhost). See `DEPLOYMENT_CHECKLIST.md` for the verified checklist and remaining items.
 
 ---
 

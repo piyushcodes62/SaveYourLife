@@ -1,7 +1,7 @@
 # SaveYourLife — Database Schema & Row Level Security (PostgreSQL / Supabase)
 
-**Last Updated:** 2026-12-19
-**Live status:** The SQL below exists in `supabase/migrations/` and has been reviewed statically, but **has not been executed against a live Supabase/PostgreSQL project** in this environment. Apply in order and verify RLS/trigger/RPC behavior before production use (see `DEPLOYMENT_CHECKLIST.md`).
+**Last Updated:** 2026-12-21
+**Live status:** All four migrations in `supabase/migrations/` have been applied in order to the live Supabase project `saveyourlife-app` (ref `ushmlihvydccqzblyjdo`, West EU Ireland). The tables, functions, triggers, RLS policies, and service-role RPCs listed below exist in production. On 2026-12-21, live API/RLS tests verified two-account isolation, role-escalation normalization on INSERT and UPDATE, `ai_usage_logs` client-write denial, lockout/cooldown RPC behavior, and cascading account deletion. Test users/rows were cleaned up afterward. Backup/restore drills remain unverified.
 
 ---
 

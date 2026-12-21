@@ -1,8 +1,10 @@
 # SaveYourLife — Product Roadmap & Implementation Status
 
-**Last Updated:** 2026-12-19  
+**Last Updated:** 2026-12-21
 **Positioning:** Your Everyday Wellness Companion  
 **Core Value Proposition:** One simple place to track what you eat, understand your nutrition, monitor your progress, and build healthier daily habits.
+
+> **Live status (2026-12-21):** Deployed on Netlify with Supabase Auth/PostgreSQL (`saveyourlife-app`) live and all four migrations applied. **77 live production checks passed** (60/60 E2E + 17/17 OTP/reset). Razorpay, custom SMTP, Groq, USDA, and Upstash are not configured; payments remain disabled (`PAYMENTS_ENABLED=false`), while shared rate limiting is active via Supabase Postgres RPCs.
 
 ---
 
@@ -12,7 +14,7 @@
 - **Nutrition engine** (`src/lib/nutrition.ts`): Mifflin-St Jeor BMR, PAL TDEE, goal adjustments with calorie floors, ISSN/AMDR protein, fat/carbs, IOM fiber, WHO sugar/sodium limits, EFSA hydration, BMI/healthy weight range. Covered by tests.
 - **Product features built and bundled**: Dashboard with macro/water/steps/sleep/weight tracking, offline Indian/global food database, Open Food Facts search, barcode scanner (`@zxing/library`), on-device OCR label check (`tesseract.js`), product guidance cards, progress charts, JSON export, public marketing/legal pages.
 - **Input validation & nutrition bounds** (`server/validation.ts`, `src/lib/storage.ts`): strict email, E.164 phone, password policy, prototype-pollution-safe storage sanitization, corrupt data recovery, scoped reset, UUID meal IDs. Covered by tests.
-- **Server-managed authentication BFF** (`server/authHandlers.ts`): HttpOnly cookies, CSRF/origin checks, unverified-email block, registration anti-enumeration (incl. normalized provider errors), verification OTP/link flow, reset-password with global logout, lockouts/cooldowns, production `RATE_LIMIT_PEPPER` enforcement, trusted-proxy IP extraction. Covered by mocked route tests.
+- **Server-managed authentication BFF** (`server/authHandlers.ts`): HttpOnly cookies, CSRF/origin checks, unverified-email block, registration anti-enumeration (incl. normalized provider errors), verification OTP/link flow, reset-password with global logout, lockouts/cooldowns, production `RATE_LIMIT_PEPPER` enforcement, trusted-proxy IP extraction. Covered by mocked route tests and live production checks (login/logout, verify link & 6-digit OTP, reset OTP/`accessToken`, lockout/cooldown); external email delivery awaits custom SMTP.
 - **Server-side Free/Pro entitlements & gating** (`server/entitlements.ts`, `server/dataHandler.ts`, `server/coachHandler.ts`): Free = 5 AI chats/day, 14-day history, no saved foods/meal planner/CSV report; Pro = 50/day, 365-day history, 250 saved foods, meal planner, CSV report; active Pro requires unexpired `current_period_end`; owner-scoped data access, admin-only metrics. Covered by mocked route tests.
 - **Data endpoint hardening**: UUID validation/idempotent meal upsert, saved-food 250 quota, analytics metadata allowlist, fail-closed account deletion with cascade, admin metrics using the entitlement evaluator. Covered by mocked route tests.
 - **Billing backend logic** (`server/billingHandler.ts`): complete activation-config gate, checkout/cancel timeouts, Razorpay HMAC-SHA256 webhook verification, content-hash event ID fallback, atomic duplicate handling (409/23505), compensating rollback on failed subscription write, cancel works while sales are paused. Covered by mocked tests (live Razorpay sandbox not run).
@@ -20,20 +22,20 @@
 - **Security headers/CSP** in `netlify.toml`; Vite bound to `127.0.0.1`; inline handler removed.
 - **Dependencies**: `npm audit` 0 vulnerabilities after toolchain updates.
 - **Legal/product docs**: `PRIVACY_POLICY.md`, `TERMS_OF_SERVICE.md`, `SECURITY_AUDIT.md`, `SECURITY_FIXES.md`, `DATABASE_SCHEMA.md`, `SUBSCRIPTION_ARCHITECTURE.md`, `AUTHENTICATION_SETUP.md`, `ENVIRONMENT_VARIABLES.md`, `DEPLOYMENT_CHECKLIST.md`, `PRODUCT_ROADMAP.md` aligned with implementation.
+- **Live Supabase production deployment (`saveyourlife-app`, 2026-12-21):** all four migrations applied and verified; Netlify production env vars configured; **77 live checks passed** covering verification `token_hash`/6-digit OTP, reset OTP/`accessToken` + global session invalidation, Postgres RPC lockouts/cooldowns, data CRUD/bootstrap/export, cross-account RLS isolation, role-escalation normalization (INSERT/UPDATE), `ai_usage_logs` write denial, Free-plan gating, non-admin metrics `403`, fail-closed checkout, and cascading account deletion. Test users/rows cleaned up.
 
-### B. Implemented — Not Live-Tested / Needs Browser or Integration QA
+### B. Implemented — Remaining Browser QA / SMTP Delivery
 - **Offline sync outbox** (`src/lib/sync.ts`): per-user persistent queue, ordered retries, add/delete collapsing, `online` listener, pending banner/retry. Build/typecheck/lint pass; offline browser E2E still required.
 - **Frontend reliability/accessibility fixes**: signed-in cache re-sync instead of data drop, delete-account error preservation, reminder permission gating/dedupe/disclosure, dialog roles/labels, public-route `popstate`. Build/lint pass; browser smoke pending.
-- **Database migrations** (`supabase/migrations/20261112125146`, `20261217100000`, `20261219120000`, `20261219130000`): RLS policies, role-escalation trigger (INSERT+UPDATE), `ai_usage_logs` write restrictions/CHECKs, distributed lockout RPCs, saved-food length checks. Static review only — not executed on a live Postgres/Supabase instance.
-- **Analytics persistence & admin metrics**: mocked tests pass; live SQL/RLS behavior pending.
-- **Live email delivery** (verification/reset) and **password reset global logout**: mocked tests pass; requires configured Supabase project + SMTP.
+- **Live verification/reset email delivery to external inboxes**: auth logic passed live via admin-generated links/OTP, but no custom SMTP is configured and Supabase's default sender is rate-limited (`over_email_send_rate_limit` observed on public signup probe). Verification/reset email dispatch to real inboxes remains pending SMTP setup.
+- **Analytics persistence & admin metrics**: live analytics event accepted (`202`), non-admin metrics returns `403`, and admin gating/allowlist/metadata sanitization covered by mocked tests; no admin UI (API only).
 
 ### C. Requires External Configuration / Owner Approval
-- **Supabase project**: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`; apply all four migrations; enable Confirm Email; set Site URL/Redirect URLs (`https://<domain>/**`, `http://localhost:5173/**`); configure custom SMTP.
-- **Rate-limit infrastructure**: `RATE_LIMIT_PEPPER` (required in production) + Upstash Redis (`UPSTASH_REDIS_REST_URL/TOKEN`) or Postgres RPC via service role.
-- **AI/Food proxies**: `GROQ_API_KEY`, `USDA_API_KEY` (optional; features degrade gracefully).
-- **Razorpay billing (disabled until approval)**: `PAYMENTS_ENABLED=true`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_MONTHLY_PLAN_ID`, `RAZORPAY_ANNUAL_PLAN_ID`, `SUPABASE_SERVICE_ROLE_KEY`, pricing env vars. Owner approval + Razorpay sandbox QA + legal/tax review required first.
-- **Legal review**: India DPDP Act 2023 privacy/consent, Consumer Protection (E-Commerce) Rules, RBI recurring e-mandate rules, GST/tax, medical/FSSAI disclaimer boundaries.
+- **Custom SMTP provider:** configure in Supabase (Resend/Brevo/Postmark/etc.) for reliable verification/reset emails; optionally add `{{ .Token }}` to templates to expose the 6-digit OTP.
+- **Rate-limit infrastructure:** `RATE_LIMIT_PEPPER` is configured and Supabase Postgres RPCs are active in production; Upstash Redis (`UPSTASH_REDIS_REST_URL/TOKEN`) remains optional for higher-scale shared limiting.
+- **AI/Food proxies:** `GROQ_API_KEY`, `USDA_API_KEY` (optional; features degrade gracefully and report disabled truthfully).
+- **Razorpay billing (disabled until approval):** `PAYMENTS_ENABLED=true`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_MONTHLY_PLAN_ID`, `RAZORPAY_ANNUAL_PLAN_ID`, `SUPABASE_SERVICE_ROLE_KEY`, pricing env vars. Owner approval + Razorpay sandbox QA + legal/tax review required first.
+- **Legal review:** India DPDP Act 2023 privacy/consent, Consumer Protection (E-Commerce) Rules, RBI recurring e-mandate rules, GST/tax, medical/FSSAI disclaimer boundaries.
 
 ### D. Not Implemented
 - Live payment activation/fulfilment in production (intentionally disabled), invoices/receipts, GST tax handling, refund automation, plan upgrade/downgrade proration, pause/resume, dunning emails.
@@ -77,10 +79,10 @@
 
 ## 3. Recommended Next Phases (Post-Setup & Commercial Launch)
 
-### Phase 6: External Infrastructure & Live QA (Immediate Next)
-1. Provision active Supabase project; apply all four migrations in order; verify RLS/trigger/RPC behavior with two real accounts, including role-escalation attempts and `ai_usage_logs` write denial.
-2. Enable Confirm Email, set Site URL/Redirect URLs, configure custom SMTP; run live verification, login, reset, and lockout tests.
-3. Connect Upstash Redis (or service-role Postgres RPCs), set `RATE_LIMIT_PEPPER`, and verify shared limits/lockouts across instances.
+### Phase 6: Remaining Infrastructure & Live QA (Next)
+1. [Done 2026-12-21] Provision active Supabase project (`saveyourlife-app`); apply all four migrations; verify RLS/triggers/RPCs and data/auth flows with real accounts (60/60 + 17/17 checks).
+2. Configure custom SMTP (Resend/Brevo/Postmark/etc.) in Supabase; run a full public signup → inbox verification link/OTP → login and forgot-password → inbox reset browser flow. Default Supabase sender is rate-limited.
+3. Optional: connect Upstash Redis for higher-scale rate limiting (Supabase Postgres RPCs with `RATE_LIMIT_PEPPER` are active and live-verified) and run multi-instance concurrency tests; optionally add Groq/USDA keys and smoke-test real responses.
 4. Run browser E2E for offline outbox (queue while offline, retry on reconnect, add/delete collapse, pending banner), reminders permission flow, and accessibility checks.
 
 ### Phase 7: Legal Review & Payment Activation

@@ -1,8 +1,8 @@
 # SaveYourLife — Security Fixes Summary
 
-**Last Updated:** 2026-12-19  
-**Code State:** Working tree on top of `f14b1dc` (includes prior security work plus this hardening pass; uncommitted, not pushed or deployed)  
-**Verification:** `npm run typecheck` pass, `npm run lint` pass, `npm test` 19/19 pass, `npm run build` pass, `npm audit` 0 vulnerabilities. Live Supabase/Razorpay integrations were not available and remain **not live-tested**.
+**Last Updated:** 2026-12-21
+**Code State:** Deployed to Netlify (`saveyourlife-app.netlify.app`); Supabase project `saveyourlife-app` provisioned with all four migrations applied and production env vars configured.
+**Verification:** Local `typecheck`, `lint`, `test` (19/19), `build`, `audit` (0 vulnerabilities) pass. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. Razorpay, custom SMTP, Groq, USDA, and Upstash remain unconfigured (features truthfully disabled/degraded; payments disabled).
 
 This document lists the security and reliability fixes implemented in the current codebase, grouped by area.
 
@@ -83,7 +83,7 @@ This document lists the security and reliability fixes implemented in the curren
   - `ai_usage_logs`: CHECK bounds on tokens (0–200,000) and cost (0–10 USD); drops `insert_own_ai_usage` policy and revokes INSERT/UPDATE/DELETE from `authenticated` (SELECT remains owner-scoped).
   - Adds `check_lockout`, `record_auth_failure`, `clear_auth_lockout` SECURITY DEFINER RPCs, revoked from PUBLIC/anon/authenticated and granted only to `service_role`.
   - Adds length CHECKs on `saved_foods.brand` (≤100) and `safety_grade` (≤4).
-- **Status:** migrations are **not yet applied** to a live database; static review only.
+- **Status:** applied in order to live Supabase project `saveyourlife-app` and live-verified on 2026-12-21 (role escalation INSERT/UPDATE normalized, `ai_usage_logs` client write denied, lockout/cooldown RPCs active, RLS tenant isolation, cascade deletion).
 
 ## 8. Billing & Subscription Hardening (`server/entitlements.ts`, `server/billingHandler.ts`)
 - `getPricingConfig().paymentsEnabled` now requires **all** of: `PAYMENTS_ENABLED=true`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, at least one of `RAZORPAY_MONTHLY_PLAN_ID` / `RAZORPAY_ANNUAL_PLAN_ID`, and `SUPABASE_SERVICE_ROLE_KEY`.
@@ -121,18 +121,24 @@ This document lists the security and reliability fixes implemented in the curren
 
 ## 12. Verification & Remaining Work
 
-### Passed locally (2026-12-19)
+### Passed locally (2026-12-21)
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 errors/warnings
 - `npm test` — 19/19 tests pass (`tests/security.test.ts`)
 - `npm run build` — successful production build
 - `npm audit` — 0 vulnerabilities
 
-### Implemented but NOT live-tested (requires external configuration)
-- Applying all four migrations to live Supabase and verifying RLS, role trigger, `ai_usage_logs` write denial, and lockout RPCs.
-- Live Supabase Auth email verification/reset delivery (custom SMTP, Redirect URLs).
-- Razorpay sandbox checkout/webhook/cancel/refund lifecycle (payments intentionally disabled until owner approval).
-- Upstash/Postgres shared rate-limit behavior across serverless instances.
-- Live Groq Coach and USDA proxy calls with real API keys.
-- Real-browser offline sync/outbox retry and full UI E2E flows (to be smoke-tested locally; see final report for results).
-- Legal review and production observability (see `SECURITY_AUDIT.md` §4).
+### Passed live against production (2026-12-21)
+- **Auth & session:** auth status configured; unverified login blocked `403 EMAIL_NOT_VERIFIED`; verification via `token_hash` and 6-digit OTP; logout clears HttpOnly/Secure/SameSite cookies; password reset via recovery OTP and `accessToken` invalidates all existing sessions.
+- **Rate limiting:** 5 failed logins → `429` lockout (`Retry-After: 900`); forgot-password 60s cooldown → `429`; Postgres RPC backend active; uniform resend/forgot anti-enumeration responses.
+- **Data & RLS:** profile/meal/daily-log CRUD; bootstrap/export; cross-account reads/updates/deletes denied; role escalation normalized on INSERT/UPDATE; `ai_usage_logs` client INSERT denied; lockout RPC denied to authenticated clients; anon profile reads empty.
+- **Entitlements & billing gate:** Free plan restrictions (`saved-foods`, `meal-plan`, `analytics-report` → `403 PRO_REQUIRED`); non-admin metrics `403`; `PAYMENTS_ENABLED=false` checkout → `503 PAYMENTS_NOT_ACTIVATED`; truthful `liveAiEnabled: false` / `usdaEnabled: false`.
+- **Account deletion:** auth user deleted (`404`), data cascaded (profiles/meals/daily logs/AI usage), cookies cleared. All test users/rows cleaned up.
+
+### Remaining not live-tested / not configured
+- Custom SMTP verification/reset email delivery to external inboxes (default Supabase sender rate-limited; `over_email_send_rate_limit` observed).
+- Razorpay sandbox checkout/webhook/cancel/refund lifecycle (payments intentionally disabled until owner approval; Razorpay credentials absent).
+- Live Groq Coach and USDA proxy calls with real API keys (optional; local/OFF fallbacks active).
+- Upstash multi-instance rate limiting (optional; Postgres RPC backend live-verified) and concurrent-instance load testing.
+- Real-browser offline sync/outbox retry and full UI E2E flows.
+- Backup/restore drills, legal review, and production observability (see `SECURITY_AUDIT.md` §4).

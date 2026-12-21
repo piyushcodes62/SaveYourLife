@@ -1,10 +1,10 @@
 # SaveYourLife — Deployment Checklist (Netlify)
 
-**Last Updated:** 2026-12-20
+**Last Updated:** 2026-12-21
 
 > **Production target:** **Netlify** (`netlify.toml` + `netlify/functions/*.ts`) at https://saveyourlife-app.netlify.app (site `saveyourlife-app`, project `75a4b810-74fa-4f19-b350-ebe08d677b7c`).
 >
-> **Current status:** Local `typecheck`, `lint`, `build`, and all 19 tests pass. The app is deployed to Netlify and production static pages/security headers/API config endpoints have been smoke-tested. Live Supabase/PostgreSQL, email delivery, Razorpay, Groq, and USDA are **not configured yet**, so live auth/account endpoints truthfully return `503 AUTH_NOT_CONFIGURED`, the app runs in local/demo mode, and payments remain disabled (`PAYMENTS_ENABLED=false`).
+> **Current status:** Local `typecheck`, `lint`, `test` (19/19), `build`, and `npm audit` (0 vulnerabilities) pass. The app is live on Netlify. Supabase project `saveyourlife-app` (West EU Ireland) is provisioned, all four migrations are applied, production env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_PEPPER`) are configured, and **77 live production checks passed on 2026-12-21** (60 end-to-end auth/data/RLS/deletion checks + 17 OTP/reset checks). Shared rate limiting/lockouts run on Supabase Postgres RPCs. **Not configured / remaining:** custom SMTP (default Supabase sender is rate-limited; live signup hit `over_email_send_rate_limit`), Groq, USDA, Upstash (optional), and Razorpay (intentionally deferred — `PAYMENTS_ENABLED=false`, checkout returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro).
 
 ---
 
@@ -13,7 +13,7 @@
 - [x] Run `npm run typecheck` (passes with 0 errors).
 - [x] Run `npm run lint` (passes with 0 errors/warnings).
 - [x] Run `npm test` (all tests pass — 19/19).
-- [ ] Run `npm audit` (check for new advisories before enabling live billing).
+- [x] Run `npm audit` (0 vulnerabilities, full tree and production dependencies).
 - [x] Run `npm run build` (`dist/` compiles cleanly).
 - [x] Confirm `.env`, `.env.local`, and `.env.*.local` are **not** tracked by Git.
 - [x] Confirm no `VITE_`-prefixed secret variables exist.
@@ -23,6 +23,8 @@
 ## 2. Environment Variables (Netlify Dashboard → Site configuration → Environment variables)
 
 See `ENVIRONMENT_VARIABLES.md` and `.env.example`. Never prefix server secrets with `VITE_`.
+
+**Production status (2026-12-21):** `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `RATE_LIMIT_PEPPER` are configured in Netlify Production (values not stored in Git). Upstash, Groq, USDA, Razorpay, and custom SMTP are **not configured**; `PAYMENTS_ENABLED` is disabled.
 
 | Variable | Required? | Notes |
 | --- | --- | --- |
@@ -47,17 +49,17 @@ See `ENVIRONMENT_VARIABLES.md` and `.env.example`. Never prefix server secrets w
 
 ## 3. Supabase Setup Checklist
 
-- [ ] Create/activate Supabase project; set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` in Netlify.
-- [ ] **Confirm email** enabled (Auth → Providers → Email); minimum password length `8`.
-- [ ] Production **Site URL** and **Redirect URLs** (`https://saveyourlife-app.netlify.app/**`, `http://localhost:5173/**`) configured.
-- [ ] Custom SMTP configured for reliable verification/reset email delivery.
-- [ ] **Apply all four migrations in order** (`supabase/migrations/`):
+- [x] Create/activate Supabase project; set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` in Netlify. *(Project `saveyourlife-app`, ref `ushmlihvydccqzblyjdo`, West EU Ireland; production env vars upserted and verified.)*
+- [x] **Confirm email** enabled (Auth → Providers → Email); minimum password length `8` with letters + digits requirement; email OTP length `6` (matches app's 6-digit OTP validation); anonymous sign-ins and manual linking disabled.
+- [x] Production **Site URL** and **Redirect URLs** (`https://saveyourlife-app.netlify.app`, `https://saveyourlife-app.netlify.app/**`, `http://localhost:5173/**`, `http://127.0.0.1:5173/**`) configured.
+- [ ] Custom SMTP configured for reliable verification/reset email delivery. **Not configured** — Supabase default sender is active and rate-limited (a live public signup probe returned `over_email_send_rate_limit`); delivery to external inboxes remains unverified.
+- [x] **Apply all four migrations in order** (`supabase/migrations/`):
   1. `20261112125146_create_initial_schema.sql`
   2. `20261217100000_align_schema_and_security.sql`
   3. `20261219120000_saas_freemium_schema.sql`
   4. `20261219130000_security_hardening.sql`
-  > These migrations have not been run against a live database in this environment; review and back up before applying.
-- [ ] Verify RLS/triggers/RPCs with two test accounts (see §5).
+  > Applied in order to the live project and verified through API/RLS tests on 2026-12-21 (tables, triggers, RLS policies, RPCs).
+- [x] Verify RLS/triggers/RPCs with two test accounts (see §5). *(Passed live: 60/60 E2E + 17/17 OTP/reset checks; test users and data cleaned up afterward.)*
 - [ ] Configure database backups (Supabase plan) and confirm restore procedure.
 
 ---
@@ -80,29 +82,32 @@ See `ENVIRONMENT_VARIABLES.md` and `.env.example`. Never prefix server secrets w
 
 **Headers & config**
 - [x] Load `/` over HTTPS; confirm theme-color `#090511`, no legacy theme script, and CSP/HSTS/X-Frame-Options/nosniff/Referrer-Policy/Permissions-Policy headers.
-- [ ] `GET /api/auth?action=status` → `configured: true` (currently `configured: false` until Supabase env vars are added).
+- [x] `GET /api/auth?action=status` → `configured: true`, `phoneVerificationAvailable: false`, features `emailVerification/passwordReset/serverRateLimiting: true`.
 - [x] `GET /api/billing?action=config` → `{"currency":"INR","monthlyPriceInr":29,"annualPriceInr":199,"paymentsEnabled":false,"provider":"razorpay"}`.
-- [ ] Confirm SPA routes `/pricing`, `/login`, `/features`, `/faq`, `/privacy`, `/terms` load on refresh.
+- [x] Confirm SPA routes `/pricing`, `/login`, `/features`, `/faq`, `/privacy`, `/terms`, `/about`, `/contact`, `/disclaimer` load on refresh (all 200 with CSP + `X-Frame-Options: DENY`).
 
 **Auth flows**
-- [ ] Register → verification email received → cannot login while unverified (`403 EMAIL_NOT_VERIFIED`) → verify (link/OTP) → sign in sets HttpOnly `syl_at`/`syl_rt` cookies (`Secure` over HTTPS).
-- [ ] Register with an existing email returns the same generic `201 verificationRequired` shape.
-- [ ] Forgot Password → reset email → reset password → previous sessions invalidated.
-- [ ] Rapid failures return HTTP `429` with `Retry-After`; lockout applies across instances (Upstash or Postgres RPC).
-- [ ] Attempt to spoof `X-Forwarded-For` from outside the platform proxy does not bypass limits.
-- [ ] Phone field validates E.164 and displays Unavailable for SMS verification.
+- [x] Unverified login blocked (`403 EMAIL_NOT_VERIFIED`); verification via `token_hash` link and 6-digit OTP succeeds and sets HttpOnly `syl_at`/`syl_rt` cookies with `Secure; SameSite=Lax`; logout clears session.
+- [ ] Public signup via `/api/auth?action=register` → verification email delivered to an external inbox → verify link/OTP. **Blocked by missing custom SMTP:** Supabase default sender is rate-limited (`over_email_send_rate_limit` observed); the verification logic itself passed via admin-generated links/OTP.
+- [ ] Register with an existing email returns the same generic `201 verificationRequired` shape against live provider. *(Normalization covered by local test 19; live public signup blocked by SMTP rate limit.)*
+- [x] Password reset flows verified with admin-generated recovery OTP and recovery `accessToken`: invalid OTP rejected, password updated, old password rejected, previous sessions globally invalidated.
+- [ ] Forgot-password → recovery email delivered to an external inbox. *(Requires custom SMTP; anti-enumeration uniform 200 + 60s cooldown 429 passed live.)*
+- [x] Rapid failures return HTTP `429` with `Retry-After`: 5 failed logins → 429 lockout (900s), duplicate forgot-password → 60s cooldown; enforced via Supabase Postgres RPC state.
+- [x] Spoofed `X-Forwarded-For` ignored unless a trusted proxy is configured *(local unit test; Netlify uses `x-nf-client-connection-ip`)*.
+- [x] Phone validates E.164; `/api/auth?action=status` reports `phoneVerificationAvailable: false` (SMS unavailable).
 
 **Data & RLS (two accounts)**
-- [ ] Cross-account data access is denied by RLS; `GET /api/data?resource=export` returns only the caller's data.
-- [ ] Client INSERT of a profile with `role='admin'` is normalized to `'user'`; UPDATE cannot change `role`.
-- [ ] Authenticated INSERT into `ai_usage_logs` fails (permission denied); SELECT returns only own rows.
-- [ ] Meal POST with a client UUID upserts idempotently; invalid IDs rejected.
-- [ ] Saved foods: Free → `403 PRO_REQUIRED`; Pro limited to 250 rows.
-- [ ] Analytics ingestion stores only allowlisted metadata; `GET /api/data?resource=admin-metrics` is `403` for non-admins.
-- [ ] `POST /api/data?resource=delete-account` without service role → `503 ACCOUNT_DELETION_UNAVAILABLE` and no data deleted; with service role → auth user removed and cascade applied.
+- [x] Cross-account data access denied by RLS: user B cannot read/update A's profile, read/delete A's meals or daily logs, or read A's AI usage/subscriptions; `GET /api/data?resource=export` returns only the caller's data; BFF delete of A's meal is a no-op.
+- [x] Client INSERT of a profile with `role='admin'` is normalized to `'user'`; UPDATE with `role='admin'` stays `'user'`.
+- [x] Authenticated INSERT into `ai_usage_logs` fails `403` (permission denied); SELECT returns only own rows; coach usage rows are written by service role.
+- [x] Meal POST creates row with server-owned user; cross-user delete isolation and BFF ownership scoping verified. Client UUID idempotent upsert and invalid ID rejection covered by local tests.
+- [x] Saved foods: Free POST → `403 PRO_REQUIRED`; GET returns empty list; meal-plan/analytics-report → `403 PRO_REQUIRED`.
+- [ ] Saved foods: Pro limited to 250 rows. *(Unit-tested; cannot live-test Pro while payments are disabled.)*
+- [x] Analytics event accepted (`202`); `GET /api/data?resource=admin-metrics` → `403` for non-admin; metadata allowlist covered by local tests.
+- [x] `POST /api/data?resource=delete-account` requires exact `DELETE MY ACCOUNT`; with service role → auth user deleted (`404` afterward), profiles/meals/daily_logs/ai_usage_logs cascade-deleted, cookies cleared, deleted user can no longer log in. Fail-closed without service role covered by local test.
 
 **Billing (test mode only, after approval)**
-- [ ] With `PAYMENTS_ENABLED=false`: `create-checkout` → `503 PAYMENTS_NOT_ACTIVATED`.
+- [x] With `PAYMENTS_ENABLED=false`: `create-checkout` → `503 PAYMENTS_NOT_ACTIVATED` (no Pro unlock); subscription endpoint returns Free plan + `paymentsEnabled: false`.
 - [ ] With full config in Razorpay test mode: checkout → webhook `activated` grants Pro only with future `current_period_end`; replay/duplicate webhook returns `{ duplicate: true }` without double-applying; `subscription.cancelled` keeps Pro until period end; `refunded`/`expired` reverts to Free; cancel works while `PAYMENTS_ENABLED=false`.
 
 **Product**

@@ -1,7 +1,7 @@
 # SaveYourLife — Freemium & Subscription Architecture
 
-**Last Updated:** 2026-12-19
-**Live status:** Entitlement enforcement, pricing configuration, and billing route logic are implemented and covered by mocked server tests. **Live Razorpay integration has not been tested** and payments remain disabled by default (`PAYMENTS_ENABLED=false`) until explicit owner approval and sandbox QA.
+**Last Updated:** 2026-12-21
+**Live status:** Entitlement enforcement, pricing configuration, and billing route logic are implemented and covered by mocked server tests. Production Supabase is live, and live checks on 2026-12-21 verified server-enforced Free entitlements (`saved-foods`/`meal-plan`/`analytics-report` → `403 PRO_REQUIRED`), free history bootstrap, subscription read, and fail-closed checkout (`503 PAYMENTS_NOT_ACTIVATED`, no Pro unlock). **Razorpay is intentionally not configured** and payments remain disabled (`PAYMENTS_ENABLED=false`) until explicit owner approval, credentials, and sandbox QA.
 
 ---
 
