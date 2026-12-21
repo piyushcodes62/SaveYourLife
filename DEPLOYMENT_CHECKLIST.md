@@ -4,7 +4,7 @@
 
 > **Production target:** **Netlify** (`netlify.toml` + `netlify/functions/*.ts`) at https://saveyourlife-app.netlify.app (site `saveyourlife-app`, project `75a4b810-74fa-4f19-b350-ebe08d677b7c`).
 >
-> **Current status:** Local `typecheck`, `lint`, `test` (20/20), `build`, and `npm audit` (0 vulnerabilities) pass. The app is live on Netlify with the local demo sandbox and phone/SMS verification removed. Supabase project `saveyourlife-app` (West EU Ireland) is provisioned, all four migrations are applied, production env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_PEPPER`) are configured, and **77 live production checks passed on 2026-12-21** (60 end-to-end auth/data/RLS/deletion checks + 17 OTP/reset checks). Shared rate limiting/lockouts run on Supabase Postgres RPCs. **Not configured / remaining:** custom SMTP (default Supabase sender is rate-limited; live signup hit `over_email_send_rate_limit`), Groq, USDA, Upstash (optional), and Razorpay (intentionally deferred — `PAYMENTS_ENABLED=false`, checkout returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro).
+> **Current status:** Local `typecheck`, `lint`, `test` (22/22), `build`, and `npm audit` (0 vulnerabilities) pass. The app is live on Netlify with the local demo sandbox and phone/SMS verification removed. Supabase project `saveyourlife-app` (West EU Ireland) is provisioned, all four migrations are applied, production env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_PEPPER`) are configured, and **77 live production checks passed on 2026-12-21** (60 end-to-end auth/data/RLS/deletion checks + 17 OTP/reset checks). Shared rate limiting/lockouts run on Supabase Postgres RPCs. **Signup rate-limit fix (2026-12-21):** because custom SMTP is absent and Supabase's default sender returned `429 over_email_send_rate_limit`, Netlify sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: `/api/auth?action=register` creates a confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login, test user cleaned up); password reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. **Not configured / remaining:** custom SMTP, Groq, USDA, Upstash (optional), and Razorpay (intentionally deferred — `PAYMENTS_ENABLED=false`, checkout returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro).
 
 ---
 
@@ -12,7 +12,7 @@
 
 - [x] Run `npm run typecheck` (passes with 0 errors).
 - [x] Run `npm run lint` (passes with 0 errors/warnings).
-- [x] Run `npm test` (all tests pass — 20/20).
+- [x] Run `npm test` (all tests pass — 22/22).
 - [x] Run `npm audit` (0 vulnerabilities, full tree and production dependencies).
 - [x] Run `npm run build` (`dist/` compiles cleanly).
 - [x] Confirm `.env`, `.env.local`, and `.env.*.local` are **not** tracked by Git.
@@ -24,7 +24,7 @@
 
 See `ENVIRONMENT_VARIABLES.md` and `.env.example`. Never prefix server secrets with `VITE_`.
 
-**Production status (2026-12-21):** `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `RATE_LIMIT_PEPPER` are configured in Netlify Production (values not stored in Git). Upstash, Groq, USDA, Razorpay, and custom SMTP are **not configured**; `PAYMENTS_ENABLED` is disabled.
+**Production status (2026-12-21):** `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_PEPPER`, and `AUTH_AUTO_CONFIRM_SIGNUP=true` are configured in Netlify Production (values not stored in Git). Upstash, Groq, USDA, Razorpay, and custom SMTP are **not configured**; `PAYMENTS_ENABLED` is disabled.
 
 | Variable | Required? | Notes |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ See `ENVIRONMENT_VARIABLES.md` and `.env.example`. Never prefix server secrets w
 - [x] Create/activate Supabase project; set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` in Netlify. *(Project `saveyourlife-app`, ref `ushmlihvydccqzblyjdo`, West EU Ireland; production env vars upserted and verified.)*
 - [x] **Confirm email** enabled (Auth → Providers → Email); minimum password length `8` with letters + digits requirement; email OTP length `6` (matches app's 6-digit OTP validation); anonymous sign-ins and manual linking disabled.
 - [x] Production **Site URL** and **Redirect URLs** (`https://saveyourlife-app.netlify.app`, `https://saveyourlife-app.netlify.app/**`, `http://localhost:5173/**`, `http://127.0.0.1:5173/**`) configured.
-- [ ] Custom SMTP configured for reliable verification/reset email delivery. **Not configured** — Supabase default sender is active and rate-limited (a live public signup probe returned `over_email_send_rate_limit`); delivery to external inboxes remains unverified.
+- [ ] Custom SMTP configured for reliable verification/reset email delivery. **Not configured** — Supabase default sender is active and rate-limited (a live public signup probe returned `over_email_send_rate_limit`); delivery to external inboxes remains unverified. Production currently uses `AUTH_AUTO_CONFIRM_SIGNUP=true` as the signup workaround; remove it after SMTP is live.
 - [x] **Apply all four migrations in order** (`supabase/migrations/`):
   1. `20261112125146_create_initial_schema.sql`
   2. `20261217100000_align_schema_and_security.sql`
@@ -82,16 +82,18 @@ See `ENVIRONMENT_VARIABLES.md` and `.env.example`. Never prefix server secrets w
 
 **Headers & config**
 - [x] Load `/` over HTTPS; confirm theme-color `#090511`, no legacy theme script, and CSP/HSTS/X-Frame-Options/nosniff/Referrer-Policy/Permissions-Policy headers.
-- [x] `GET /api/auth?action=status` → `configured: true`, features `emailVerification/passwordReset/serverRateLimiting: true` (no phone/SMS flags).
+- [x] `GET /api/auth?action=status` → `configured: true`, features `emailVerification: false`, `passwordReset: false`, `serverRateLimiting: true`, `autoConfirmSignup: true` while `AUTH_AUTO_CONFIRM_SIGNUP=true` (no phone/SMS flags). With the flag off and custom SMTP configured, `emailVerification/passwordReset` report `true` and `autoConfirmSignup: false`.
 - [x] `GET /api/billing?action=config` → `{"currency":"INR","monthlyPriceInr":29,"annualPriceInr":199,"paymentsEnabled":false,"provider":"razorpay"}`.
 - [x] Confirm SPA routes `/pricing`, `/login`, `/features`, `/faq`, `/privacy`, `/terms`, `/about`, `/contact`, `/disclaimer` load on refresh (all 200 with CSP + `X-Frame-Options: DENY`).
 
 **Auth flows**
 - [x] Unverified login blocked (`403 EMAIL_NOT_VERIFIED`); verification via `token_hash` link and 6-digit OTP succeeds and sets HttpOnly `syl_at`/`syl_rt` cookies with `Secure; SameSite=Lax`; logout clears session.
-- [ ] Public signup via `/api/auth?action=register` → verification email delivered to an external inbox → verify link/OTP. **Blocked by missing custom SMTP:** Supabase default sender is rate-limited (`over_email_send_rate_limit` observed); the verification logic itself passed via admin-generated links/OTP.
-- [x] Register with an existing email returns the same generic `201 verificationRequired` shape against live provider. *(Normalization covered by local test; live public signup blocked by SMTP rate limit.)*
+- [x] Auto-confirm signup (`AUTH_AUTO_CONFIRM_SIGNUP=true`): `POST /api/auth?action=register` returned `201 authenticated: true` with `HttpOnly; Secure; SameSite=Lax` `syl_at`/`syl_rt` cookies; session and fresh login succeeded; duplicate registration normalized (rate-limited `429`, no cookies); test user deleted via Admin API.
+- [x] `POST /api/auth?action=forgot-password` in auto-confirm mode returns truthful `503 EMAIL_DELIVERY_UNAVAILABLE` (no fake email).
+- [ ] Once custom SMTP is configured and `AUTH_AUTO_CONFIRM_SIGNUP` removed: public signup via `/api/auth?action=register` → verification email delivered to an external inbox → verify link/OTP. **Blocked by missing custom SMTP:** Supabase default sender is rate-limited (`over_email_send_rate_limit` observed); the verification logic itself passed via admin-generated links/OTP.
+- [x] Register with an existing email in verification mode (mocked) returns the same generic `201 verificationRequired` shape; in auto-confirm mode duplicates return a generic `400` without cookies. *(Live public verification-mode signup blocked by SMTP rate limit.)*
 - [x] Password reset flows verified with admin-generated recovery OTP and recovery `accessToken`: invalid OTP rejected, password updated, old password rejected, previous sessions globally invalidated.
-- [ ] Forgot-password → recovery email delivered to an external inbox. *(Requires custom SMTP; anti-enumeration uniform 200 + 60s cooldown 429 passed live.)*
+- [ ] Once custom SMTP is configured: forgot-password → recovery email delivered to an external inbox. *(Requires custom SMTP; anti-enumeration uniform 200 + 60s cooldown 429 passed live; auto-confirm mode truthfully returns 503.)*
 - [x] Rapid failures return HTTP `429` with `Retry-After`: 5 failed logins → 429 lockout (900s), duplicate forgot-password → 60s cooldown; enforced via Supabase Postgres RPC state.
 - [x] Spoofed `X-Forwarded-For` ignored unless a trusted proxy is configured *(local unit test; Netlify uses `x-nf-client-connection-ip`)*.
 - [x] Phone/SMS fields removed: `/api/auth?action=status` has no phone/SMS keys; `/api/auth?action=session` and data endpoints expose no phone fields. *(Local test + live check after deploy.)*

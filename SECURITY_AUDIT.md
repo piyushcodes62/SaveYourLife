@@ -7,7 +7,7 @@
 **Scope:** `src/`, `server/`, `netlify/functions/`, `supabase/migrations/`, `supabase/config.toml`, `vite.config.ts`, `netlify.toml`, `package.json`, `package-lock.json`, `.env.example`, documentation
 **Architecture Reviewed:** React/Vite local-first frontend with server-side BFF endpoints (`/api/auth`, `/api/data`, `/api/billing`, `/api/coach`, `/api/food`) backed by live Supabase Auth and PostgreSQL Row Level Security (RLS), deployed via Netlify Functions.
 
-> **Important limitation (updated 2026-12-21):** The original audit had no live Supabase project, Razorpay account, Groq key, or USDA key. As of 2026-12-21, live Supabase Auth/PostgreSQL, migrations, RLS isolation, triggers, lockout RPCs, data flows, and account deletion were verified by **77 automated production checks** (60/60 end-to-end + 17/17 OTP/reset). **Still not live-tested/configured:** custom SMTP email delivery (Supabase default sender rate-limited; public signup hit `over_email_send_rate_limit`), Razorpay payments (intentionally disabled, `PAYMENTS_ENABLED=false`), Groq/USDA proxies (absent keys; truthful fallbacks live-verified), offline-sync browser E2E, backup/restore drills, and legal/observability items. No automated or manual audit can guarantee an application is free of all vulnerabilities.
+> **Important limitation (updated 2026-12-21):** The original audit had no live Supabase project, Razorpay account, Groq key, or USDA key. As of 2026-12-21, live Supabase Auth/PostgreSQL, migrations, RLS isolation, triggers, lockout RPCs, data flows, and account deletion were verified by **77 automated production checks** (60/60 end-to-end + 17/17 OTP/reset). **Signup rate-limit fix:** Supabase's built-in sender returned `429 over_email_send_rate_limit` on public signup (no custom SMTP), so production sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates an already-confirmed account through the service-role Admin API and signs in immediately (live-verified; test user cleaned up), while forgot-password/resend truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. **Still not live-tested/configured:** custom SMTP email delivery (accounts auto-confirmed are not email-verified; password reset by email unavailable), Razorpay payments (intentionally disabled, `PAYMENTS_ENABLED=false`), Groq/USDA proxies (absent keys; truthful fallbacks live-verified), offline-sync browser E2E, backup/restore drills, and legal/observability items. No automated or manual audit can guarantee an application is free of all vulnerabilities.
 
 ---
 
@@ -20,7 +20,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 **Current verification results (see §2):**
 - `npm run typecheck` — Pass (0 errors)
 - `npm run lint` — Pass (0 errors/warnings)
-- `npm test` — **20 / 20 tests pass** (unit and mocked route tests)
+- `npm test` — **22 / 22 tests pass** (unit and mocked route tests)
 - `npm run build` — Pass (Vite 7.3.8 production bundle with lazy route and vendor chunks)
 - `npm audit` — **0 vulnerabilities** (down from 12: 1 high, 9 moderate, 2 low; verified for full tree and `--omit=dev`)
 - Dangerous DOM sink scan (`dangerouslySetInnerHTML`, `innerHTML`, `document.write`, `eval(`, `new Function`) — **0 matches** in `src/`, `server/`, `netlify/`
@@ -36,7 +36,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 | --- | --- | --- |
 | `npm run typecheck` | **Pass** | `tsc --noEmit` for app and node configs |
 | `npm run lint` | **Pass** | ESLint 9 with TypeScript ESLint; 0 warnings |
-| `npm test` | **Pass** | `node --test tests/*.test.ts`: 20 passed, 0 failed (~4.3s) |
+| `npm test` | **Pass** | `node --test tests/*.test.ts`: 22 passed, 0 failed (~4s) |
 | `npm run build` | **Pass** | `vite build`: 2,560 modules; index + lazy chunks + vendor chunks emitted to `dist/` |
 | `npm audit` | **Pass** | 0 info/low/moderate/high/critical vulnerabilities |
 | `npm audit --omit=dev` | **Pass** | 0 vulnerabilities |
@@ -44,7 +44,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 | `.env` handling | **Pass** | `.env`, `.env.local`, `.env.*.local` ignored by `.gitignore`; no secrets in `.env.example` |
 | Live production checks (2026-12-21) | **Pass** | **60/60** E2E checks + **17/17** OTP/reset checks against https://saveyourlife-app.netlify.app and Supabase project `saveyourlife-app` (auth, lockouts/cooldowns, data/RLS, entitlements, analytics, deletion); test data cleaned up |
 
-**Security test suite coverage (`tests/security.test.ts`, 20 tests):**
+**Security test suite coverage (`tests/security.test.ts`, 22 tests):**
 1. Validation: strict email and password policy
 2. Nutrition equations and bounds
 3. Unconfigured Supabase auth returns 503 (never fakes success)
@@ -64,7 +64,9 @@ The current working tree replaces that design with a server-mediated Supabase Au
 17. Analytics metadata allowlist; saved-foods 250 quota; owner-scoped UUID meal upsert
 18. Delete-account fails closed without service role; cascades admin auth delete when configured
 19. Registration provider errors normalized without account enumeration
-20. Auth status exposes email-only verification capabilities (no phone/SMS fields)
+20. Auto-confirm registration creates a confirmed account via Admin API, sets HttpOnly cookies, normalizes duplicates, and returns 503 for reset email
+21. Provider email rate limit surfaces as `EMAIL_DELIVERY_UNAVAILABLE` (no fake sent email)
+22. Auth status exposes truthful email/password capability flags including `autoConfirmSignup` (no phone/SMS fields)
 
 ---
 
@@ -116,7 +118,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 | **Live database RLS, triggers, RPCs** | **Live-verified 2026-12-21** on project `saveyourlife-app`: all four migrations applied; two-account isolation (profile/meals/daily logs/AI usage/subscriptions), role escalation (INSERT/UPDATE normalized to `user`), `ai_usage_logs` direct INSERT denied (403), lockout/cooldown RPCs active, delete-account cascades, and anon profile reads empty. Test data cleaned. | Keep migrations schema-managed; configure and test Supabase backups/restore; re-run RLS checks after schema changes. |
 | **Payments / Razorpay** | Disabled by default (`PAYMENTS_ENABLED=false`). Checkout, webhook, cancel flows are mocked-tested only; no sandbox credentials or owner approval. | After owner approval: configure complete env set, test sandbox lifecycle (`activated`, `charged`, `failed`, `cancelled`, `refunded`, `expired`), verify webhook 409 idempotency and subscription upsert, then enable. |
 | **Rate limiting backend** | Production `RATE_LIMIT_PEPPER` and `SUPABASE_SERVICE_ROLE_KEY` are configured, so the Supabase Postgres RPC backend is active. Live 2026-12-21 checks verified login lockout (`429` after 5 failures) and forgot-password 60s cooldown; Upstash is not configured and simultaneous multi-instance stress was not run. If the shared backend is unreachable the code falls back to per-instance memory, which is weaker across serverless instances. | Optional: add Upstash Redis and/or run a load test across concurrent function instances; monitor `auth_rate_limits`. |
-| **Email delivery** | Supabase default SMTP is active (no custom SMTP configured); live public signup probe returned `over_email_send_rate_limit`. Verification/reset logic and 6-digit OTP flows passed using admin-generated links/OTP, but external inbox delivery is not verified. | Configure custom SMTP (Resend/Brevo/Postmark/etc.), customize templates if showing OTP code, then run full public-signup → inbox → verify/reset browser flows. |
+| **Email delivery & auto-confirm signup** | Supabase default SMTP is active (no custom SMTP configured); live public signup returned `429 over_email_send_rate_limit`. Production therefore sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates a confirmed account via the service-role Admin API and signs in immediately (live-verified; test user cleaned up); forgot-password/resend return `503 EMAIL_DELIVERY_UNAVAILABLE`. Email verification logic and 6-digit OTP flows passed using admin-generated links/OTP, but external inbox delivery is not verified. **Residual risk:** while auto-confirm is active, email ownership is not verified and password reset by email is unavailable. | Configure custom SMTP (Resend/Brevo/Postmark/etc.), customize templates if showing OTP code, remove `AUTH_AUTO_CONFIRM_SIGNUP`, then run full public-signup → inbox → verify/reset browser flows. |
 | **Groq / USDA proxies** | Not configured (keys absent); live endpoints truthfully report `liveAiEnabled: false` and `usdaEnabled: false` and use local/OFF fallbacks. | Optional: add `GROQ_API_KEY` / `USDA_API_KEY` in Netlify and smoke-test real responses/quotas. |
 | **Analytics endpoint** | Unauthenticated, rate-limited 30/min/IP; silently persists nothing when service role is absent. Allowlisted low-cardinality metadata only, but a determined caller could inflate event counts if service role is configured. | Monitor volume or add bot protection/WAF; admin metrics remain behind authenticated `role='admin'` check. |
 | **Bot / credential-stuffing protection** | Server rate limits and lockouts exist, but no CAPTCHA, WAF, or breach-password check. | Add WAF/bot protection and optional CAPTCHA on auth if abuse appears; consider leaked-password protection in Supabase. |

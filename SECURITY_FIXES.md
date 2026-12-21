@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-12-21
 **Code State:** Deployed to Netlify (`saveyourlife-app.netlify.app`); Supabase project `saveyourlife-app` provisioned with all four migrations applied and production env vars configured.
-**Verification:** Local `typecheck`, `lint`, `test` (20/20), `build`, `audit` (0 vulnerabilities) pass. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. The "Try Demo Profile" sandbox and phone/SMS verification fields were removed. Razorpay, custom SMTP, Groq, USDA, and Upstash remain unconfigured (features truthfully disabled/degraded; payments disabled).
+**Verification:** Local `typecheck`, `lint`, `test` (22/22), `build`, `audit` (0 vulnerabilities) pass. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. **Signup rate-limit fix (2026-12-21):** Supabase's default sender returned `429 over_email_send_rate_limit` on public signup (no custom SMTP), so production sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates an already-confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login; test user cleaned up), while password-reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. The "Try Demo Profile" sandbox and phone/SMS verification fields were removed. Razorpay, custom SMTP, Groq, USDA, and Upstash remain unconfigured (features truthfully disabled/degraded; payments disabled).
 
 This document lists the security and reliability fixes implemented in the current codebase, grouped by area.
 
@@ -21,11 +21,16 @@ This document lists the security and reliability fixes implemented in the curren
 
 ## 2. Email Verification, Password Reset & Removal of Phone/SMS
 - **Email verification** (`server/authHandlers.ts`, `src/pages/Login.tsx`):
-  - Registration sends a real Supabase verification email and **never** issues a session before verification.
+  - With `AUTH_AUTO_CONFIRM_SIGNUP` off (custom SMTP configured), registration sends a real Supabase verification email and **never** issues a session before verification. With `AUTH_AUTO_CONFIRM_SIGNUP=true` (current production, no custom SMTP), registration creates a confirmed account via the service-role Admin API and signs in immediately without sending email.
   - Login blocks unverified accounts (`403 EMAIL_NOT_VERIFIED`).
   - Supports verification links (`token_hash`), callback tokens, and 6-digit email OTP entry; OTPs are never displayed in the UI or logs.
+- **Auto-confirm signup workaround (`AUTH_AUTO_CONFIRM_SIGNUP=true`)**:
+  - Enabled in production only because Supabase's built-in email sender is rate-limited without custom SMTP. Registration creates a confirmed user via service-role `POST /auth/v1/admin/users` (`email_confirm: true`), signs in via the password grant, and sets HttpOnly cookies; no verification email is sent.
+  - Duplicate emails return a generic `400` without cookies (no account enumeration). `forgot-password` and `resend-verification` return `503 EMAIL_DELIVERY_UNAVAILABLE` rather than pretending an email was sent; provider `over_email_send_rate_limit` also maps to that 503.
+  - `/api/auth?action=status` reports `{ emailVerification: false, passwordReset: false, serverRateLimiting: true, autoConfirmSignup: true }`; `AuthProvider` exposes `emailVerificationRequired` so the UI copy is truthful.
+  - Tradeoff: while active, email ownership is not verified and password reset is unavailable until custom SMTP is configured and the flag removed. The legacy email-verification registration path remains intact for when SMTP is live.
 - **Password reset**:
-  - `forgot-password` triggers a real Supabase recovery email with uniform anti-enumeration response.
+  - `forgot-password` triggers a real Supabase recovery email with uniform anti-enumeration response (or `503 EMAIL_DELIVERY_UNAVAILABLE` in auto-confirm mode).
   - `reset-password` validates password policy, accepts a single-use `token_hash` or recovery OTP, updates the password, **invalidates all existing sessions via `/logout?scope=global`**, and clears auth cookies.
   - Callback tokens/hashes are stripped from the address bar with `history.replaceState`.
 - **Phone/SMS verification removed** (`server/validation.ts`, `server/authHandlers.ts`, `server/dataHandler.ts`, `src/pages/Login.tsx`, `src/App.tsx`):
@@ -45,7 +50,9 @@ This document lists the security and reliability fixes implemented in the curren
 - **Anti-enumeration**:
   - Login failures return generic `"Invalid email or password."`.
   - `register`, `resend-verification`, and `forgot-password` return uniform messages.
-  - Duplicate-email (`user_already_exists` / provider message) and other provider 4xx registration errors are normalized to `201 verificationRequired` or a generic 400 — provider text is never forwarded.
+  - In email-verification mode, duplicate-email (`user_already_exists` / provider message) and other provider 4xx registration errors are normalized to `201 verificationRequired` or a generic 400 — provider text is never forwarded.
+  - In auto-confirm mode, duplicate-email admin errors (`email_exists`) return a generic `400` without cookies; other provider errors are also normalized.
+  - Provider email send rate limits (`over_email_send_rate_limit` / `email rate limit exceeded`) on forgot-password/resend map to truthful `503 EMAIL_DELIVERY_UNAVAILABLE`.
 
 ## 4. Third-Party API Key Protection
 - Removed API key inputs and localStorage persistence from the frontend.
@@ -124,19 +131,20 @@ This document lists the security and reliability fixes implemented in the curren
 ### Passed locally (2026-12-21)
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 errors/warnings
-- `npm test` — 20/20 tests pass (`tests/security.test.ts`)
+- `npm test` — 22/22 tests pass (`tests/security.test.ts`)
 - `npm run build` — successful production build
 - `npm audit` — 0 vulnerabilities
 
 ### Passed live against production (2026-12-21)
 - **Auth & session:** auth status configured; unverified login blocked `403 EMAIL_NOT_VERIFIED`; verification via `token_hash` and 6-digit OTP; logout clears HttpOnly/Secure/SameSite cookies; password reset via recovery OTP and `accessToken` invalidates all existing sessions.
+- **Auto-confirm signup fix (post-deploy live check):** `GET /api/auth?action=status` returned `autoConfirmSignup: true` (`emailVerification: false`, `passwordReset: false`, `serverRateLimiting: true`); public `register` returned `201 authenticated: true` with `HttpOnly; Secure` `syl_at`/`syl_rt` cookies; session and fresh login succeeded; duplicate registration was rate-limited `429` without cookies; `forgot-password` returned `503 EMAIL_DELIVERY_UNAVAILABLE`; test user deleted via Admin API and auth user count back to 0.
 - **Rate limiting:** 5 failed logins → `429` lockout (`Retry-After: 900`); forgot-password 60s cooldown → `429`; Postgres RPC backend active; uniform resend/forgot anti-enumeration responses.
 - **Data & RLS:** profile/meal/daily-log CRUD; bootstrap/export; cross-account reads/updates/deletes denied; role escalation normalized on INSERT/UPDATE; `ai_usage_logs` client INSERT denied; lockout RPC denied to authenticated clients; anon profile reads empty.
 - **Entitlements & billing gate:** Free plan restrictions (`saved-foods`, `meal-plan`, `analytics-report` → `403 PRO_REQUIRED`); non-admin metrics `403`; `PAYMENTS_ENABLED=false` checkout → `503 PAYMENTS_NOT_ACTIVATED`; truthful `liveAiEnabled: false` / `usdaEnabled: false`.
 - **Account deletion:** auth user deleted (`404`), data cascaded (profiles/meals/daily logs/AI usage), cookies cleared. All test users/rows cleaned up.
 
 ### Remaining not live-tested / not configured
-- Custom SMTP verification/reset email delivery to external inboxes (default Supabase sender rate-limited; `over_email_send_rate_limit` observed).
+- Custom SMTP verification/reset email delivery to external inboxes (default Supabase sender rate-limited; `over_email_send_rate_limit` observed). Until SMTP is configured, `AUTH_AUTO_CONFIRM_SIGNUP=true` leaves email ownership unverified and password reset unavailable.
 - Razorpay sandbox checkout/webhook/cancel/refund lifecycle (payments intentionally disabled until owner approval; Razorpay credentials absent).
 - Live Groq Coach and USDA proxy calls with real API keys (optional; local/OFF fallbacks active).
 - Upstash multi-instance rate limiting (optional; Postgres RPC backend live-verified) and concurrent-instance load testing.

@@ -9,10 +9,10 @@
 SaveYourLife is an informational nutrition, habit, and wellness tracking web application. **SaveYourLife is not a medical service, clinic, or diagnostic tool.** Calorie targets, macro guidelines, BMI, energy-burn estimates, food safety grades, OCR label scans, and AI Coach responses are for general educational and self-tracking purposes only and may contain errors. Always verify packaged product labels directly for allergens and consult a qualified healthcare professional before making medical or major dietary decisions.
 
 ## 2. Eligibility & User Accounts
-- You must provide an accurate email address and verify it before accessing cloud account features.
-- You are responsible for maintaining the confidentiality of your password and device.
+- You must provide an accurate email address you control. Cloud accounts may be signed in directly while email verification is disabled for the deployment, and require email verification before signing in once email delivery is configured.
+- You are responsible for maintaining the confidentiality of your password and device. Password reset by email is available only when email delivery is configured; otherwise the service reports reset email as unavailable and you should keep your password safe.
 - Automated scraping, credential stuffing, bypassing rate limits, or tampering with subscription/entitlement APIs is prohibited and may result in rate limiting or account termination.
-- Phone/SMS verification is not offered, and phone numbers are not collected. Email is the only verification and account-recovery channel.
+- Phone/SMS verification is not offered, and phone numbers are not collected. Email is the only verification and account-recovery channel (when email delivery is available).
 
 ## 3. Free & Pro Subscriptions (Payments Disabled Until Activated)
 - **Free Tier (`₹0`):** core daily tracking, food search, barcode/OCR scanning, 14-day progress history, JSON data export, and limited daily AI Coach usage.

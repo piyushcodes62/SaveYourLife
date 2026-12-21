@@ -266,7 +266,12 @@ export async function handleAuthRequest(
     }
     const cd = await store.checkAndSetCooldown(`reg:cd:${emailHash}`, AUTH_POLICIES.register.cooldownSec);
     if (!cd.allowed) {
-      return tooManyRequests(cd.retryAfterSeconds, `Please wait ${cd.retryAfterSeconds}s before requesting another verification email.`);
+      return tooManyRequests(
+        cd.retryAfterSeconds,
+        autoConfirmSignup
+          ? `Please wait ${cd.retryAfterSeconds}s before trying again.`
+          : `Please wait ${cd.retryAfterSeconds}s before requesting another verification email.`,
+      );
     }
 
     if (!config) {

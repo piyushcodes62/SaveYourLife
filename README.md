@@ -6,7 +6,7 @@ SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness
 
 **Live app (Netlify):** https://saveyourlife-app.netlify.app
 
-> **Project status (2026-12-21):** Live on Netlify with the cosmic redesign, interactive galaxy landing, and ₹29/month & ₹199/year Pro pricing. Supabase Auth and PostgreSQL (project `saveyourlife-app`) are provisioned with all four migrations applied and production environment variables configured; **77 live checks passed** covering verification via `token_hash` and 6-digit OTP, password reset with global session invalidation, Postgres-backed lockouts/cooldowns, RLS tenant isolation, server-enforced Free entitlements, analytics, and cascading account deletion. **Payments remain intentionally disabled** (`PAYMENTS_ENABLED=false`; Razorpay not configured) — checkout truthfully returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro. **Not configured:** custom SMTP (Supabase's default sender is rate-limited, so public signup/reset email delivery to external inboxes is not launch-ready), Groq, and USDA; Coach and USDA degrade truthfully to local mode.
+> **Project status (2026-12-21):** Live on Netlify with the cosmic redesign, interactive galaxy landing, and ₹29/month & ₹199/year Pro pricing. Supabase Auth and PostgreSQL (project `saveyourlife-app`) are provisioned with all four migrations applied and production environment variables configured; **77 live checks passed** covering verification via `token_hash` and 6-digit OTP, password reset with global session invalidation, Postgres-backed lockouts/cooldowns, RLS tenant isolation, server-enforced Free entitlements, analytics, and cascading account deletion. **Email delivery limitation & current signup fix:** custom SMTP is not configured and Supabase's default sender is rate-limited (`over_email_send_rate_limit`, HTTP 429), so production sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates an already-confirmed account through the service-role Admin API and signs the user in immediately without sending email (live-verified: register → session → login, test user cleaned up). Password-reset/resend emails truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE` until custom SMTP is configured. **Payments remain intentionally disabled** (`PAYMENTS_ENABLED=false`; Razorpay not configured) — checkout truthfully returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro. **Not configured:** custom SMTP, Groq, and USDA; Coach and USDA degrade truthfully to local mode.
 
 ---
 
@@ -16,7 +16,7 @@ SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness
 - **Interactive 3D galaxy landing** — dependency-free Canvas 2D spiral galaxy with pointer tilt/parallax, click bursts, and scroll-driven falling stars in either direction. Respects reduced motion with a static frame.
 - **Clear Free/Pro pricing** — ₹29/month or ₹199/year proposed launch pricing (annual ≈ ₹17/month, ~43% savings), shown consistently across the landing page, pricing page, pricing modal, backend config, and docs.
 - **Privacy-first nutrition tooling** — barcode scanning (`@zxing/library`) and on-device label OCR (`tesseract.js`) run locally; OCR images never leave the device.
-- **Truthful integration states** — Supabase Auth/PostgreSQL RLS is live; unconfigured Razorpay, custom SMTP, Groq, or USDA features fail closed or degrade gracefully. Email is the only verification/recovery channel; phone/SMS collection and the former local demo sandbox have been removed.
+- **Truthful integration states** — Supabase Auth/PostgreSQL RLS is live; unconfigured Razorpay, custom SMTP, Groq, or USDA features fail closed or degrade gracefully. Email is the only verification/recovery channel; phone/SMS collection and the former local demo sandbox have been removed. While `AUTH_AUTO_CONFIRM_SIGNUP=true` (no custom SMTP), signup auto-confirms via the Admin API instead of pretending a verification email was sent.
 
 ---
 
@@ -32,7 +32,7 @@ SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness
   - Server-side Groq proxy when `GROQ_API_KEY` is configured, with consent-gated meal context; otherwise runs as the local Smart Coach.
   - Server-enforced daily quotas: 5/day Free, 50/day Pro.
 - **Auth & Accounts** (`server/authHandlers.ts`, `src/pages/Login.tsx`, `src/lib/AuthProvider.tsx`)
-  - Supabase Auth behind `/api/auth` with HttpOnly cookies, email verification enforcement, password reset with global session invalidation, server-side rate limits/lockouts, and anti-enumeration. Email is the only verification and recovery channel (no phone/SMS).
+  - Supabase Auth behind `/api/auth` with HttpOnly cookies, server-side rate limits/lockouts, and anti-enumeration. With `AUTH_AUTO_CONFIRM_SIGNUP=true` (current production because no custom SMTP), registration creates a confirmed account via the service-role Admin API and signs in immediately. With the flag off (after custom SMTP is configured), signup enforces email verification via link or 6-digit OTP and password reset invalidates all sessions. Email is the only verification and recovery channel (no phone/SMS).
 - **Pro Features (Server-Enforced)** (`server/entitlements.ts`, `server/dataHandler.ts`, `server/billingHandler.ts`)
   - Free: 14-day history, 5 AI chats/day. Pro: 365-day history, 50 AI chats/day, 250 saved foods, allergen-aware meal planner, CSV analytics report.
   - Razorpay checkout/webhook/cancel logic is implemented and hardened but **disabled by default** (`PAYMENTS_ENABLED=false`).
@@ -84,7 +84,7 @@ project/
 │   ├── config.toml           # Edge Function verify_jwt = true
 │   ├── functions/coach/      # Optional Supabase Edge Function
 │   └── migrations/           # 4 migrations (initial, align, SaaS schema, security hardening)
-├── tests/security.test.ts    # 20 unit/mocked route tests
+├── tests/security.test.ts    # 22 unit/mocked route tests
 ├── netlify.toml              # Functions, redirects + CSP/security headers
 ├── vite.config.ts            # Binds 127.0.0.1:5173; mounts API middleware in dev
 └── .env.example
@@ -101,7 +101,7 @@ npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. With no Supabase environment configured, account endpoints return `503 AUTH_NOT_CONFIGURED`; configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` (see `AUTHENTICATION_SETUP.md`) to register, verify your email, and use the dashboard, food search, scanner, label check, progress, and pricing flows.
+Open `http://127.0.0.1:5173`. With no Supabase environment configured, account endpoints return `503 AUTH_NOT_CONFIGURED`; configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` (see `AUTHENTICATION_SETUP.md`) to register, optionally `AUTH_AUTO_CONFIRM_SIGNUP=true` + `SUPABASE_SERVICE_ROLE_KEY` to create confirmed accounts without email, and use the dashboard, food search, scanner, label check, progress, and pricing flows.
 
 ### Available Scripts
 
@@ -126,7 +126,7 @@ Open `http://127.0.0.1:5173`. With no Supabase environment configured, account e
 - API redirects for `/api/auth`, `/api/auth/*`, `/api/coach`, `/api/food`, `/api/food/*`, `/api/data`, `/api/billing`, `/api/billing/*` to the matching Netlify Function, plus SPA fallback `/* → /index.html`.
 - Security headers: `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Strict-Transport-Security`.
 
-Deploy through Netlify's Git integration or Netlify CLI (`npx netlify-cli deploy --prod`). The production Supabase project is provisioned, migrations are applied, and Netlify environment variables are configured. Remaining external setup: a custom SMTP provider for reliable verification/reset email delivery, optional `GROQ_API_KEY`/`USDA_API_KEY`/Upstash credentials, and Razorpay (intentionally deferred; leave `PAYMENTS_ENABLED=false`). Live camera/scanning features require HTTPS (or localhost). See `DEPLOYMENT_CHECKLIST.md` for the verified checklist and remaining items.
+Deploy through Netlify's Git integration or Netlify CLI (`npx netlify-cli deploy --prod`). The production Supabase project is provisioned, migrations are applied, and Netlify environment variables are configured (including `AUTH_AUTO_CONFIRM_SIGNUP=true` while Supabase email delivery is rate-limited). Remaining external setup: a custom SMTP provider for reliable verification/reset email delivery (then remove `AUTH_AUTO_CONFIRM_SIGNUP`), optional `GROQ_API_KEY`/`USDA_API_KEY`/Upstash credentials, and Razorpay (intentionally deferred; leave `PAYMENTS_ENABLED=false`). Live camera/scanning features require HTTPS (or localhost). See `DEPLOYMENT_CHECKLIST.md` for the verified checklist and remaining items.
 
 ---
 

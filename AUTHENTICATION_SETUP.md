@@ -2,9 +2,9 @@
 
 **Last Updated:** 2026-12-21
 
-SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` on Netlify Functions, with matching Vite dev middleware) for real email verification, password hashing, session management, and password reset, paired with **server-side rate limiting and lockouts** (`server/rateLimit.ts`).
+SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` on Netlify Functions, with matching Vite dev middleware) for real password hashing, session management, email verification when custom SMTP is available, and password reset, paired with **server-side rate limiting and lockouts** (`server/rateLimit.ts`). While custom SMTP is unavailable, `AUTH_AUTO_CONFIRM_SIGNUP=true` creates confirmed accounts through the service-role Admin API and signs the user in without sending email.
 
-> **Live status (2026-12-21):** Supabase Auth is live in production (project `saveyourlife-app`, ref `ushmlihvydccqzblyjdo`, West EU Ireland) with Confirm email ON, email provider ON, minimum password length 8 with letters + digits, 6-digit OTP length, anonymous sign-ins/manual linking OFF, Site URL `https://saveyourlife-app.netlify.app`, and redirect URLs for production plus local dev. All four migrations are applied and Netlify production env vars are configured. **77 live checks passed** (60/60 end-to-end + 17/17 OTP/reset) covering login/logout, unverified-email blocking, verification via `token_hash` and 6-digit OTP, password reset via recovery OTP/`accessToken` with global session invalidation, Postgres RPC lockouts/cooldowns, RLS isolation, entitlements, analytics, and account deletion. **Remaining limitation:** custom SMTP is not configured; Supabase's default sender is rate-limited (a live public signup probe returned `over_email_send_rate_limit`), so verification/reset email delivery to external inboxes is not verified. Configure custom SMTP before public launch.
+> **Live status (2026-12-21):** Supabase Auth is live in production (project `saveyourlife-app`, ref `ushmlihvydccqzblyjdo`, West EU Ireland) with Confirm email ON, email provider ON, minimum password length 8 with letters + digits, 6-digit OTP length, anonymous sign-ins/manual linking OFF, Site URL `https://saveyourlife-app.netlify.app`, and redirect URLs for production plus local dev. All four migrations are applied and Netlify production env vars are configured (including `AUTH_AUTO_CONFIRM_SIGNUP=true` while no custom SMTP is configured). **77 earlier live checks passed** covering login/logout, unverified-email blocking, verification via `token_hash` and 6-digit OTP, password reset via recovery OTP/`accessToken` with global session invalidation, Postgres RPC lockouts/cooldowns, RLS isolation, entitlements, analytics, and account deletion. **Email-delivery limitation & current signup mode:** Supabase's built-in sender is rate-limited (public signup returned `429 over_email_send_rate_limit`), so production registration now creates an already-confirmed account via `POST /auth/v1/admin/users` (`email_confirm: true`) and immediately signs in (live-verified: register → session → login; test user cleaned up). `/api/auth?action=status` reports `{ emailVerification: false, passwordReset: false, serverRateLimiting: true, autoConfirmSignup: true }`; `forgot-password` and `resend-verification` return `503 EMAIL_DELIVERY_UNAVAILABLE`. Configure custom SMTP and remove `AUTH_AUTO_CONFIRM_SIGNUP` to restore email verification and reset-email delivery.
 
 ---
 
@@ -23,8 +23,9 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 ## 2. Supabase Configuration (Completed & Remaining)
 
 1. **Supabase project — DONE:** Project `saveyourlife-app` (`ushmlihvydccqzblyjdo`, West EU Ireland) is active and healthy; the earlier paused prototype project was left untouched.
-2. **Email Authentication & Verification — DONE:**
+2. **Email Authentication & Verification — DONE (code paths live-verified; email delivery pending custom SMTP):**
    - **Authentication → Providers → Email**: Enable Email provider ON; **Confirm email** ON; anonymous sign-ins OFF; manual linking OFF.
+   - While `AUTH_AUTO_CONFIRM_SIGNUP=true` is set in Netlify, signup bypasses Supabase's email sender via the Admin API (`email_confirm: true`), so the Confirm email setting does not block account creation; remove the flag once SMTP is connected.
    - **Passwords:** minimum length `8`; password requirements set to **Letters and digits** (matches server `validatePasswordPolicy`: 8–128 chars, at least one letter and one digit).
    - **OTP:** `MAILER_OTP_LENGTH=6` to match the app's `^\d{6}$` OTP validation; `MAILER_OTP_EXP=3600`.
 3. **Site URL & Redirect URLs — DONE:**
@@ -39,7 +40,7 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
    2. `20261217100000_align_schema_and_security.sql`
    3. `20261219120000_saas_freemium_schema.sql`
    4. `20261219130000_security_hardening.sql`
-7. **Server environment — DONE:** Netlify production has `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `RATE_LIMIT_PEPPER` configured (values not committed). Service role is required for account deletion, AI usage logging, analytics/billing writes, admin metrics, and Postgres rate-limit/lockout RPCs.
+7. **Server environment — DONE:** Netlify production has `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_PEPPER`, and `AUTH_AUTO_CONFIRM_SIGNUP=true` configured (values not committed; the last is temporary until custom SMTP is live). Service role is required for account deletion, AI usage logging, analytics/billing writes, admin metrics, Postgres rate-limit/lockout RPCs, and auto-confirm account creation.
 
 ---
 
@@ -47,13 +48,13 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 
 | Action | Purpose |
 | --- | --- |
-| `status` | Reports whether Supabase auth is configured (`configured: true/false`). |
-| `register` | Creates a Supabase user, sends verification email; returns `201 { ok: true, verificationRequired: true }` with a generic message (no session issued; duplicates normalized to the same shape to prevent enumeration). |
+| `status` | Reports whether Supabase auth is configured and current capabilities: `features.emailVerification`, `features.passwordReset`, `features.serverRateLimiting`, and `features.autoConfirmSignup`. |
+| `register` | **With `AUTH_AUTO_CONFIRM_SIGNUP=true`:** creates an already-confirmed user via service-role `POST /auth/v1/admin/users`, signs in via the password grant, sets HttpOnly cookies, and returns `201 { ok: true, authenticated: true, user }`. Duplicate emails return a generic `400` with no cookies (no enumeration). **Without the flag:** creates a Supabase user, sends a verification email, and returns `201 { ok: true, verificationRequired: true }` with a generic message (no session issued; duplicates normalized to the same shape). |
 | `login` | Signs in only verified accounts; unverified → `403 EMAIL_NOT_VERIFIED`; failures are uniform (`Invalid email or password.`); sets HttpOnly cookies on success. |
 | `session` | Returns public user or `authenticated: false` (no `me` action). |
 | `verify-email` | Accepts verification `token_hash`/callback token (`accessToken` + `refreshToken`) or 6-digit email OTP; lockout after 5 failures. |
-| `resend-verification` | Uniform response + per-email cooldown. |
-| `forgot-password` | Uniform response + per-email cooldown; sends Supabase recovery email. |
+| `resend-verification` | Uniform response + per-email cooldown; in auto-confirm mode returns `503 EMAIL_DELIVERY_UNAVAILABLE` (no emails can be sent). |
+| `forgot-password` | Uniform response + per-email cooldown; sends Supabase recovery email when email delivery works. In auto-confirm mode returns `503 EMAIL_DELIVERY_UNAVAILABLE`; provider `over_email_send_rate_limit` also maps to that truthful 503. |
 | `reset-password` | Accepts single-use `token_hash`, recovery `accessToken`, or recovery OTP; enforces password policy; invalidates global sessions and clears cookies. |
 | `logout` | Revokes Supabase session and clears auth cookies. |
 
@@ -66,7 +67,7 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 ## 4. Phone / SMS Verification (Not Offered)
 
 - Phone numbers are **not collected or stored**; the optional phone field, E.164 validation, and `phoneVerified`/`phoneVerificationAvailable`/`smsProvider` fields were removed.
-- `phoneVerificationAvailable: false`, `smsProvider`, and `phoneVerified` no longer appear in `/api/auth` responses; `status` returns only `configured` and the email/password feature flags.
+- `phoneVerificationAvailable: false`, `smsProvider`, and `phoneVerified` no longer appear in `/api/auth` responses; `status` returns only `configured` and email/password capability flags (`emailVerification`, `passwordReset`, `serverRateLimiting`, `autoConfirmSignup`).
 - Email is the sole verification and recovery channel. If phone/SMS auth is added later, connect a real SMS provider in Supabase and add a server-side verification endpoint rather than storing unverified numbers.
 
 ---
@@ -99,7 +100,8 @@ Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory fal
 ## 6. Anti-Enumeration Behavior
 - Login failure message is always `Invalid email or password.`
 - `register`, `resend-verification`, and `forgot-password` return uniform responses.
-- Duplicate-email provider errors on registration return the same `201 verificationRequired` shape as a fresh registration; other provider 4xx messages are replaced with a generic `400` (raw provider text is never forwarded).
+- In email-verification mode, duplicate-email provider errors on registration return the same `201 verificationRequired` shape as a fresh registration; other provider 4xx messages are replaced with a generic `400` (raw provider text is never forwarded).
+- In auto-confirm mode, duplicate-email admin errors (`email_exists`) return the same generic `400` (`Could not create account. If this email is already registered, please sign in instead.`) without setting cookies; raw provider text is never forwarded.
 
 ---
 
@@ -111,6 +113,7 @@ Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory fal
 | `SUPABASE_ANON_KEY` | Required for live auth/data (**configured in Netlify**) | Public anon key used by `/api/auth` and RLS-scoped data calls |
 | `SUPABASE_SERVICE_ROLE_KEY` | Required for deletion/billing/AI-logging/admin/RPCs (**configured in Netlify**) | Service-role operations server-side only |
 | `RATE_LIMIT_PEPPER` | **Required in production** (**configured in Netlify**) | Secret pepper for identifier hashing |
+| `AUTH_AUTO_CONFIRM_SIGNUP` | Optional, currently **`true` in Netlify** | When exactly `true`, registration creates a confirmed account via the service-role Admin API and signs in immediately (no email sent). Requires `SUPABASE_SERVICE_ROLE_KEY`. Remove after custom SMTP is configured. |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Optional (not configured) | Shared Upstash Redis rate limiting; takes priority over Postgres RPC |
 | `TRUSTED_PROXY_IP_HEADER` | Optional | Explicit trusted proxy header allowlist |
 | `GROQ_API_KEY` | Optional (not configured) | Enables live Groq AI Coach via `/api/coach`; falls back to local coach |
