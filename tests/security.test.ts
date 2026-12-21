@@ -58,6 +58,7 @@ test('Auth: status exposes email-only verification capabilities (no phone/SMS)',
     emailVerification: true,
     passwordReset: true,
     serverRateLimiting: true,
+    autoConfirmSignup: false,
   });
 });
 
@@ -147,6 +148,139 @@ test('Auth: registration requires email verification, blocks unverified login, a
   );
   assert.equal(login.status, 403);
   assert.equal((login.body as { code?: string }).code, 'EMAIL_NOT_VERIFIED');
+});
+
+test('Auth: auto-confirm registration creates a confirmed account and signs in without email delivery', async () => {
+  const store = new MemoryRateLimitStore();
+  const calls: Array<{ url: string; auth: string; body: Record<string, unknown> }> = [];
+  let existingEmailCreated = false;
+
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    const headers = (init?.headers || {}) as Record<string, string>;
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    calls.push({ url: u, auth: headers.Authorization || headers.authorization || '', body });
+
+    if (u.endsWith('/auth/v1/admin/users')) {
+      const email = String(body.email || '');
+      if (email === 'existing@example.com' || existingEmailCreated) {
+        return new Response(
+          JSON.stringify({ code: 'email_exists', error_code: 'email_exists', msg: 'A user with this email address has already been registered' }),
+          { status: 422 },
+        );
+      }
+      existingEmailCreated = true;
+      return new Response(
+        JSON.stringify({
+          id: 'usr_new',
+          email,
+          email_confirmed_at: '2026-12-21T00:00:00Z',
+          user_metadata: { full_name: body.user_metadata ? (body.user_metadata as { full_name?: string }).full_name : null },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('/auth/v1/token?grant_type=password')) {
+      return new Response(
+        JSON.stringify({
+          access_token: 'at_new',
+          refresh_token: 'rt_new',
+          expires_in: 3600,
+          user: {
+            id: 'usr_new',
+            email: body.email,
+            email_confirmed_at: '2026-12-21T00:00:00Z',
+            user_metadata: { full_name: 'Alice' },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const deps = { config: MOCK_CFG, rateLimit: store, fetchFn: mockFetch, autoConfirmSignup: true };
+
+  const status = await handleAuthRequest(makeReq({ method: 'GET', query: { action: 'status' } }), deps);
+  assert.equal(status.status, 200);
+  assert.deepEqual((status.body as { features?: unknown }).features, {
+    emailVerification: false,
+    passwordReset: false,
+    serverRateLimiting: true,
+    autoConfirmSignup: true,
+  });
+
+  const reg = await handleAuthRequest(
+    makeReq({
+      query: { action: 'register' },
+      body: { fullName: 'Alice', email: 'alice@example.com', password: 'Password123!' },
+    }),
+    deps,
+  );
+  assert.equal(reg.status, 201);
+  const regBody = reg.body as Record<string, unknown>;
+  assert.equal(regBody.authenticated, true);
+  assert.equal(regBody.verificationRequired, undefined);
+  assert.deepEqual(regBody.user, {
+    id: 'usr_new',
+    email: 'alice@example.com',
+    emailVerified: true,
+    fullName: 'Alice',
+  });
+  const cookies = reg.headers['Set-Cookie'];
+  assert.ok(Array.isArray(cookies));
+  assert.ok(cookies.some((c) => c.startsWith('syl_at=at_new;') && c.includes('HttpOnly')));
+  assert.ok(cookies.some((c) => c.startsWith('syl_rt=rt_new;') && c.includes('HttpOnly')));
+
+  const adminCall = calls.find((c) => c.url.endsWith('/auth/v1/admin/users'));
+  assert.ok(adminCall);
+  assert.ok(adminCall.auth.includes('test-service-role-key'));
+  assert.equal(adminCall.body.email_confirm, true);
+  assert.deepEqual(adminCall.body.user_metadata, { full_name: 'Alice' });
+  assert.equal(calls.some((c) => c.url.endsWith('/auth/v1/signup')), false);
+
+  // Duplicate email returns a generic error without issuing a session or confirming existence.
+  const dupe = await handleAuthRequest(
+    makeReq({
+      query: { action: 'register' },
+      ip: '198.51.100.11',
+      body: { fullName: 'Other', email: 'existing@example.com', password: 'Password123!' },
+    }),
+    deps,
+  );
+  assert.equal(dupe.status, 400);
+  assert.equal(dupe.headers['Set-Cookie'], undefined);
+  assert.ok(/could not create account/i.test((dupe.body as { error?: string }).error || ''));
+
+  // Password-reset email delivery is reported unavailable instead of pretending an email was sent.
+  const beforeForgot = calls.length;
+  const forgot = await handleAuthRequest(
+    makeReq({ query: { action: 'forgot-password' }, ip: '198.51.100.12', body: { email: 'alice@example.com' } }),
+    deps,
+  );
+  assert.equal(forgot.status, 503);
+  assert.equal((forgot.body as { code?: string }).code, 'EMAIL_DELIVERY_UNAVAILABLE');
+  assert.equal(calls.length, beforeForgot);
+});
+
+test('Auth: provider email rate limit surfaces as EMAIL_DELIVERY_UNAVAILABLE (no fake sent email)', async () => {
+  const store = new MemoryRateLimitStore();
+  const rateLimitedFetch = (async (url: string | URL | Request) => {
+    if (String(url).endsWith('/auth/v1/recover')) {
+      return new Response(
+        JSON.stringify({ code: 'over_email_send_rate_limit', error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' }),
+        { status: 429 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const res = await handleAuthRequest(
+    makeReq({ query: { action: 'forgot-password' }, body: { email: 'alice@example.com' } }),
+    { config: MOCK_CFG, rateLimit: store, fetchFn: rateLimitedFetch },
+  );
+  assert.equal(res.status, 503);
+  assert.equal((res.body as { code?: string }).code, 'EMAIL_DELIVERY_UNAVAILABLE');
 });
 
 test('Auth: email verification rejects invalid/expired OTPs and locks out after 5 attempts (429)', async () => {

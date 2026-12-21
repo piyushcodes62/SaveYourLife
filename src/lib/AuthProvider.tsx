@@ -21,6 +21,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [entitlements, setEntitlements] = useState<EntitlementsState>(DEFAULT_FREE_ENTITLEMENTS);
   const [loading, setLoading] = useState(true);
   const [authConfigured, setAuthConfigured] = useState(false);
+  const [emailVerificationRequired, setEmailVerificationRequired] = useState(true);
 
   const refreshEntitlements = useCallback(async () => {
     try {
@@ -84,6 +85,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth?action=status', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { features?: { emailVerification?: boolean } } | null) => {
+        if (!cancelled && data?.features) {
+          setEmailVerificationRequired(data.features.emailVerification !== false);
+        }
+      })
+      .catch(() => {
+        // Keep the conservative default when status cannot be reached.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     void (async () => {
       await syncSession();
       setLoading(false);
@@ -130,6 +148,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         entitlements,
         loading,
         authConfigured,
+        emailVerificationRequired,
         refreshSession: syncSession,
         refreshProfile,
         refreshEntitlements,

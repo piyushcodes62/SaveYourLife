@@ -37,9 +37,10 @@ export default function PrivacyModal({ open, onClose }: { open: boolean; onClose
           <section className="space-y-1.5">
             <h3 className="font-display text-sm font-bold text-ink">2. Account Authentication</h3>
             <p>
-              Account registration, email verification, password reset, and session cookies are managed server-side via
-              Supabase Auth with <code className="code-chip">HttpOnly</code> cookies. Synced wellness records are stored
-              in Supabase PostgreSQL protected by Row Level Security.
+              Account registration, session management, and password reset are handled server-side via Supabase Auth
+              with <code className="code-chip">HttpOnly</code> cookies. Synced wellness records are stored in Supabase
+              PostgreSQL protected by Row Level Security. Verification and password-reset emails are sent only when
+              email delivery is configured; otherwise new accounts are confirmed and signed in directly.
             </p>
           </section>
 

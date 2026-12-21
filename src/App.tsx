@@ -670,9 +670,7 @@ export default function App() {
                   Account &amp; wellness settings
                 </h2>
                 <p className="mt-0.5 text-xs text-muted">
-                  {session.emailVerified
-                    ? 'Verified account · synced with your private workspace'
-                    : 'Account · email verification pending'}
+                  Signed in · synced with your private workspace
                 </p>
               </div>
             </div>

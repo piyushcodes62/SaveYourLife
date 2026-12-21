@@ -39,8 +39,8 @@ const BRAND_POINTS = [
   },
   {
     icon: ShieldCheck,
-    title: 'Verified auth & local-first logs',
-    text: 'Server-managed email verification, HttpOnly sessions, rate-limited password recovery, and local-first health tracking.',
+    title: 'Server-managed accounts & local-first logs',
+    text: 'HttpOnly sessions, rate-limited authentication, email verification when configured, and local-first health tracking.',
   },
 ];
 
@@ -53,7 +53,7 @@ export default function Login({
   initialMode?: 'login' | 'register';
   onBackHome?: () => void;
 }) {
-  const { refreshSession, authConfigured } = useAuth();
+  const { refreshSession, authConfigured, emailVerificationRequired } = useAuth();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -209,6 +209,9 @@ export default function Login({
         code?: string;
         message?: string;
         retryAfterSeconds?: number;
+        authenticated?: boolean;
+        verificationRequired?: boolean;
+        user?: unknown;
       };
 
       if (!res.ok) {
@@ -223,14 +226,24 @@ export default function Login({
       }
 
       if (mode === 'register') {
-        setVerifyEmailAddr(cleanEmail);
-        setVerifyOtp('');
-        setMode('verify');
-        setResendSeconds(60);
-        setNotice(
-          data.message ||
-            'Check your inbox for a verification link or 6-digit code. You must verify your email before signing in.',
-        );
+        if (data.authenticated) {
+          await refreshSession();
+          onDone();
+        } else if (data.verificationRequired) {
+          setVerifyEmailAddr(cleanEmail);
+          setVerifyOtp('');
+          setMode('verify');
+          setResendSeconds(60);
+          setNotice(
+            data.message ||
+              'Check your inbox for a verification link or 6-digit code. You must verify your email before signing in.',
+          );
+        } else {
+          setMode('login');
+          setEmail(cleanEmail);
+          setPassword('');
+          setNotice(data.message || 'Account created. Please sign in with your email and password.');
+        }
       } else {
         await refreshSession();
         onDone();
@@ -540,8 +553,10 @@ export default function Login({
                       </h1>
                       <p className="mt-1.5 text-sm leading-relaxed text-muted">
                         {mode === 'login'
-                          ? 'Sign in with your verified email and password.'
-                          : 'We will send a verification link or code to confirm your email before activating login.'}
+                          ? 'Sign in with your email and password.'
+                          : emailVerificationRequired
+                            ? 'We will send a verification link or code to confirm your email before activating login.'
+                            : 'Create your account with your email and password — you will be signed in right away.'}
                       </p>
                     </div>
 
@@ -851,7 +866,9 @@ export default function Login({
                         </h1>
                         <p className="mt-1.5 text-sm leading-relaxed text-muted">
                           {forgotStep === 'request'
-                            ? 'Request a time-limited password-reset link sent to your registered email.'
+                            ? emailVerificationRequired
+                              ? 'Request a time-limited password-reset link sent to your registered email.'
+                              : 'Password-reset emails require email delivery, which is not configured on this deployment yet.'
                             : 'Choose a strong new password. Existing sessions will be signed out.'}
                         </p>
                       </div>

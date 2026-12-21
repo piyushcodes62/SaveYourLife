@@ -39,6 +39,7 @@ export interface AuthDeps {
   config?: SupabaseConfig | null;
   rateLimit?: RateLimitStore;
   fetchFn?: FetchLike;
+  autoConfirmSignup?: boolean;
 }
 
 const COOKIE_ACCESS = 'syl_at';
@@ -105,6 +106,26 @@ function asObj(body: unknown): Record<string, unknown> {
   return body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 }
 
+// When Supabase's built-in email sender is rate-limited (no custom SMTP configured),
+// AUTH_AUTO_CONFIRM_SIGNUP=true creates confirmed accounts through the service-role
+// Admin API so registration works without sending email. Remove the flag once custom
+// SMTP email delivery is verified to restore email verification.
+function isAutoConfirmSignupEnabled(): boolean {
+  return (process.env.AUTH_AUTO_CONFIRM_SIGNUP || '').trim().toLowerCase() === 'true';
+}
+
+function isDuplicateAccountError(code: string | undefined, message: string): boolean {
+  return (
+    code === 'user_already_exists' ||
+    code === 'email_exists' ||
+    /already\s+(been\s+)?(registered|exists)|user\s+already|duplicate/i.test(message)
+  );
+}
+
+function isEmailDeliveryRateLimit(code: string | undefined, message: string): boolean {
+  return code === 'over_email_send_rate_limit' || /email rate limit exceeded/i.test(message);
+}
+
 export async function handleAuthRequest(
   req: NormalizedRequest,
   deps: AuthDeps = {},
@@ -113,6 +134,7 @@ export async function handleAuthRequest(
   const config = deps.config !== undefined ? deps.config : getSupabaseConfig();
   const store = deps.rateLimit ?? getRateLimitStore();
   const fetchFn = deps.fetchFn ?? fetch;
+  const autoConfirmSignup = deps.autoConfirmSignup ?? isAutoConfirmSignupEnabled();
 
   if (!isSameOriginRequest(req)) {
     return jsonResponse(403, { error: 'Cross-origin state-changing request rejected.' });
@@ -123,9 +145,10 @@ export async function handleAuthRequest(
     return jsonResponse(200, {
       configured: Boolean(config),
       features: {
-        emailVerification: true,
-        passwordReset: true,
+        emailVerification: !autoConfirmSignup,
+        passwordReset: !autoConfirmSignup,
         serverRateLimiting: true,
+        autoConfirmSignup,
       },
     });
   }
@@ -254,6 +277,90 @@ export async function handleAuthRequest(
     }
 
     const fullName = sanitizeFullName(body.fullName);
+
+    if (autoConfirmSignup) {
+      if (!config.serviceRoleKey) {
+        return jsonResponse(503, {
+          error: 'Account creation is not fully configured on the server.',
+          code: 'AUTH_NOT_CONFIGURED',
+        });
+      }
+
+      const created = await callSupabaseAuth<SupabaseUser>(
+        config,
+        '/admin/users',
+        {
+          method: 'POST',
+          useServiceRole: true,
+          body: {
+            email: emailCheck.value,
+            password: pwCheck.value,
+            email_confirm: true,
+            ...(fullName ? { user_metadata: { full_name: fullName } } : {}),
+          },
+        },
+        fetchFn,
+      );
+      if (created.unreachable) {
+        return jsonResponse(503, { error: created.errorMessage, code: 'AUTH_UNREACHABLE' });
+      }
+      if (!created.ok) {
+        if (isDuplicateAccountError(created.errorCode, created.errorMessage || '')) {
+          // Do not reveal whether the email is registered; point to sign-in uniformly.
+          return jsonResponse(400, {
+            error: 'Could not create account. If this email is already registered, please sign in instead.',
+          });
+        }
+        if (created.status === 429) {
+          return tooManyRequests(60, 'Account creation is temporarily rate-limited. Please try again shortly.');
+        }
+        if (created.status >= 400 && created.status < 500) {
+          return jsonResponse(400, { error: 'Could not create account. Check your details and try again.' });
+        }
+        return jsonResponse(502, { error: 'Registration service error. Please try again.' });
+      }
+
+      // Sign the newly created account in immediately via the password grant.
+      const tokenRes = await callSupabaseAuth<SupabaseSessionPayload>(
+        config,
+        '/token?grant_type=password',
+        {
+          method: 'POST',
+          body: { email: emailCheck.value, password: pwCheck.value },
+        },
+        fetchFn,
+      );
+      if (
+        tokenRes.ok &&
+        tokenRes.data?.access_token &&
+        tokenRes.data.user &&
+        isEmailConfirmed(tokenRes.data.user)
+      ) {
+        return jsonResponse(
+          201,
+          {
+            ok: true,
+            authenticated: true,
+            user: toPublicUser(tokenRes.data.user),
+            message: 'Account created. You are now signed in.',
+          },
+          sessionCookieHeaders(
+            tokenRes.data.access_token,
+            tokenRes.data.refresh_token,
+            tokenRes.data.expires_in,
+            req.isSecure,
+          ),
+        );
+      }
+
+      return jsonResponse(201, {
+        ok: true,
+        authenticated: false,
+        ...(created.data ? { user: toPublicUser(created.data) } : {}),
+        message: 'Account created. Please sign in with your email and password.',
+      });
+    }
+
     const redirectTo = buildSafeRedirectUrl(req.origin, 'auth=verify');
     const supaRes = await callSupabaseAuth<SupabaseSessionPayload & SupabaseUser>(
       config,
@@ -280,11 +387,7 @@ export async function handleAuthRequest(
         return tooManyRequests(60, 'Rate limit exceeded by authentication provider. Please wait and try again.');
       }
       const providerMsg = supaRes.errorMessage || '';
-      if (
-        supaRes.errorCode === 'user_already_exists' ||
-        supaRes.errorCode === 'email_exists' ||
-        /already\s+(been\s+)?(registered|exists)|user\s+already|duplicate/i.test(providerMsg)
-      ) {
+      if (isDuplicateAccountError(supaRes.errorCode, providerMsg)) {
         // Never reveal whether an email is registered; return the same generic response.
         return jsonResponse(201, {
           ok: true,
@@ -564,6 +667,14 @@ export async function handleAuthRequest(
     const emailCheck = validateEmail(body.email);
     if (!emailCheck.ok) return jsonResponse(400, { error: emailCheck.error });
 
+    if (autoConfirmSignup) {
+      return jsonResponse(503, {
+        error:
+          'Email verification is unavailable because email delivery is not configured. New accounts are confirmed automatically during sign-up.',
+        code: 'EMAIL_DELIVERY_UNAVAILABLE',
+      });
+    }
+
     const emailHash = hashIdentifier(emailCheck.value);
     const idCheck = await store.incrementWindow(
       `resend:id:${emailHash}`,
@@ -598,6 +709,13 @@ export async function handleAuthRequest(
       fetchFn,
     );
     if (res.unreachable) return jsonResponse(503, { error: res.errorMessage });
+    if (isEmailDeliveryRateLimit(res.errorCode, res.errorMessage || '')) {
+      return jsonResponse(503, {
+        error:
+          'Verification email delivery is unavailable because the authentication provider email service is rate-limited. Please try again later.',
+        code: 'EMAIL_DELIVERY_UNAVAILABLE',
+      });
+    }
     if (res.status === 429) {
       return tooManyRequests(60, 'Please wait before requesting another verification email.');
     }
@@ -622,6 +740,13 @@ export async function handleAuthRequest(
 
     const emailCheck = validateEmail(body.email);
     if (!emailCheck.ok) return jsonResponse(400, { error: emailCheck.error });
+
+    if (autoConfirmSignup) {
+      return jsonResponse(503, {
+        error: 'Password reset by email is unavailable because email delivery is not configured yet.',
+        code: 'EMAIL_DELIVERY_UNAVAILABLE',
+      });
+    }
 
     const emailHash = hashIdentifier(emailCheck.value);
     const idCheck = await store.incrementWindow(
@@ -659,6 +784,13 @@ export async function handleAuthRequest(
       fetchFn,
     );
     if (res.unreachable) return jsonResponse(503, { error: res.errorMessage, code: 'AUTH_UNREACHABLE' });
+    if (isEmailDeliveryRateLimit(res.errorCode, res.errorMessage || '')) {
+      return jsonResponse(503, {
+        error:
+          'Password-reset email could not be sent because the authentication provider email service is rate-limited. Please try again later.',
+        code: 'EMAIL_DELIVERY_UNAVAILABLE',
+      });
+    }
     if (res.status === 429) {
       return tooManyRequests(60, 'Please wait before requesting another password reset.');
     }

@@ -1133,7 +1133,7 @@ function PricingPage({
           </Button>
           <p className="mt-2.5 text-center text-xs leading-relaxed text-muted">
             {paymentsEnabled
-              ? 'Create a verified account, then subscribe from Plans & Billing in the app.'
+              ? 'Create an account, then subscribe from Plans & Billing in the app.'
               : 'Checkout is not activated here. Create a free account now — you can upgrade once live billing is enabled.'}
           </p>
         </Card>
@@ -1584,10 +1584,12 @@ function TermsPage() {
 
       <LegalSection heading="2. Accounts and acceptable use">
         <p>
-          When server-side authentication is configured, you must register with an email address you control and verify
-          it before signing in. Keep your credentials confidential, use one account per person, and notify the project
-          through the support channel if you suspect unauthorized access. Local browser cache storage is not encrypted
-          and must not be used to store sensitive medical records on shared devices.
+          When server-side authentication is configured, you must register with an email address you control. Accounts
+          are signed in directly when email verification is disabled for the deployment, and may require email
+          verification before signing in when email delivery is configured. Keep your credentials confidential, use one
+          account per person, and notify the project through the support channel if you suspect unauthorized access.
+          Local browser cache storage is not encrypted and must not be used to store sensitive medical records on
+          shared devices.
         </p>
       </LegalSection>
 

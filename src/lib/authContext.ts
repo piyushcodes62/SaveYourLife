@@ -26,6 +26,7 @@ export interface AuthContextValue {
   entitlements: EntitlementsState;
   loading: boolean;
   authConfigured: boolean;
+  emailVerificationRequired: boolean;
   refreshSession: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshEntitlements: () => Promise<void>;
@@ -39,6 +40,7 @@ export const AuthContext = createContext<AuthContextValue>({
   entitlements: DEFAULT_FREE_ENTITLEMENTS,
   loading: true,
   authConfigured: false,
+  emailVerificationRequired: true,
   refreshSession: async () => {},
   refreshProfile: async () => {},
   refreshEntitlements: async () => {},
