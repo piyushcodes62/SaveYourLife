@@ -11,23 +11,23 @@ export default function PrivacyModal({ open, onClose }: { open: boolean; onClose
           </span>
           <div className="min-w-0">
             <h2 id="privacy-title" className="font-display text-lg font-extrabold text-ink">
-              Privacy &amp; Portfolio Notice
+              Privacy &amp; Data Notice
             </h2>
-            <p className="mt-0.5 text-xs text-muted">SaveYourLife — Portfolio / Demo Showcase</p>
+            <p className="mt-0.5 text-xs text-muted">SaveYourLife — Privacy Notice</p>
           </div>
         </div>
 
         <div className="space-y-4 text-[13px] leading-relaxed text-ink2">
-          <Alert tone="warning" title="Portfolio Demo & Non-Medical Disclaimer">
-            SaveYourLife is an educational portfolio/showcase project, not a medical service or clinical device.
+          <Alert tone="warning" title="Non-Medical Disclaimer">
+            SaveYourLife is an informational wellness tracking app, not a medical service or clinical device.
             Calorie, macro, BMI, and workout suggestions are informational estimates only.
           </Alert>
 
           <section className="space-y-1.5">
             <h3 className="font-display text-sm font-bold text-ink">1. Local Browser Storage</h3>
             <p>
-              Your profile targets, meals, weight, water, sleep, and activity logs (as well as the optional Demo
-              Sandbox) are stored locally in your browser&apos;s <code className="code-chip">localStorage</code>.
+              Your cached profile targets, meals, weight, water, sleep, and activity logs are stored locally in your
+              browser&apos;s <code className="code-chip">localStorage</code>.
               Browser storage is <strong className="font-semibold text-ink">not encrypted</strong> and can be accessed by
               scripts running in the same browser origin. Avoid storing sensitive medical records here on shared
               devices.
@@ -37,9 +37,9 @@ export default function PrivacyModal({ open, onClose }: { open: boolean; onClose
           <section className="space-y-1.5">
             <h3 className="font-display text-sm font-bold text-ink">2. Account Authentication</h3>
             <p>
-              When configured, account registration, email verification, password reset, and session cookies are managed
-              server-side via Supabase Auth with <code className="code-chip">HttpOnly</code> cookies. Phone verification
-              is currently unavailable because no SMS provider is configured.
+              Account registration, email verification, password reset, and session cookies are managed server-side via
+              Supabase Auth with <code className="code-chip">HttpOnly</code> cookies. Synced wellness records are stored
+              in Supabase PostgreSQL protected by Row Level Security.
             </p>
           </section>
 
@@ -71,8 +71,8 @@ export default function PrivacyModal({ open, onClose }: { open: boolean; onClose
             <h3 className="font-display text-sm font-bold text-ink">4. Managing &amp; Deleting Your Data</h3>
             <p>
               In <strong className="font-semibold text-ink">Settings</strong> you can export a JSON copy, re-sync your
-              signed-in local cache from the server (or reset demo data), and permanently delete a registered account.
-              Signed-in changes made while offline are queued in a per-account{' '}
+              signed-in local cache from the server, and permanently delete a registered account. Signed-in changes made
+              while offline are queued in a per-account{' '}
               <code className="code-chip">localStorage</code> outbox and retried while the app is open. Daily reminders
               use browser notifications and only fire while SaveYourLife is open in a tab.
             </p>

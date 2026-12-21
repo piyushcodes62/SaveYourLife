@@ -93,7 +93,6 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
       const profilePayload: Profile = {
         id: session.userId,
         email: session.email,
-        phone: session.phone,
         full_name: fullName.trim() || null,
         track_type: trackType,
         goal,
@@ -114,8 +113,8 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
         updated_at: now,
       };
       upsertProfile(profilePayload);
-      await syncProfileToServer(profilePayload, session.isDemo);
-      if (!session.isDemo) trackLifecycleEvent('onboarding_completed', { trackType, goal });
+      await syncProfileToServer(profilePayload);
+      trackLifecycleEvent('onboarding_completed', { trackType, goal });
       await refreshProfile();
       onDone();
     } catch (err) {

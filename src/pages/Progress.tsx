@@ -10,7 +10,7 @@ import type { DailyLog, Meal } from '@/lib/types';
 import { Alert, Badge, Button, Card, EmptyState, PageHeader } from '@/components/ui';
 
 export default function Progress({ onOpenPricing }: { onOpenPricing?: () => void }) {
-  const { session, userId, profile, entitlements } = useAuth();
+  const { userId, profile, entitlements } = useAuth();
   const [logs, setLogs] = useState<DailyLog[]>([]);
   const [meals, setMeals] = useState<Meal[]>([]);
   const [range, setRange] = useState(7);
@@ -94,18 +94,16 @@ export default function Progress({ onOpenPricing }: { onOpenPricing?: () => void
   const handleExportAllJson = async () => {
     setExportMsg(null);
     if (!userId) return;
-    if (!session?.isDemo) {
-      try {
-        const res = await fetch('/api/data?resource=export', { credentials: 'same-origin' });
-        if (res.ok) {
-          const json = await res.text();
-          downloadBlob(json, 'saveyourlife-personal-data.json', 'application/json');
-          setExportMsg('Downloaded your complete JSON data export.');
-          return;
-        }
-      } catch {
-        // fallback to local export
+    try {
+      const res = await fetch('/api/data?resource=export', { credentials: 'same-origin' });
+      if (res.ok) {
+        const json = await res.text();
+        downloadBlob(json, 'saveyourlife-personal-data.json', 'application/json');
+        setExportMsg('Downloaded your complete JSON data export.');
+        return;
       }
+    } catch {
+      // fallback to local export
     }
     const payload = {
       exportedAt: new Date().toISOString(),

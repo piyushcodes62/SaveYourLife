@@ -33,7 +33,7 @@ export default function Dashboard({
   onNavigate: (tab: string) => void;
   onOpenPricing?: () => void;
 }) {
-  const { session, userId, profile, entitlements, refreshProfile } = useAuth();
+  const { userId, profile, entitlements, refreshProfile } = useAuth();
   const today = format(new Date(), 'yyyy-MM-dd');
 
   const [meals, setMeals] = useState<Meal[]>([]);
@@ -100,7 +100,7 @@ export default function Dashboard({
   }, [userId]);
 
   useEffect(() => {
-    if (!entitlements.limits.mealPlanner || session?.isDemo) {
+    if (!entitlements.limits.mealPlanner) {
       setMealPlan(null);
       return;
     }
@@ -110,7 +110,7 @@ export default function Dashboard({
         if (data?.meals) setMealPlan({ meals: data.meals, disclaimer: data.disclaimer });
       })
       .catch(() => {});
-  }, [entitlements.limits.mealPlanner, session?.isDemo]);
+  }, [entitlements.limits.mealPlanner]);
 
   const targets = computeTargetsFromProfile(profile);
   const eaten = meals.reduce((s, m) => s + Number(m.calories), 0);
@@ -130,7 +130,7 @@ export default function Dashboard({
     const next = upsertDailyLog(userId, today, patch);
     setLog(next);
     setRecentLogs(getDailyLogs(userId, format(subDays(new Date(), 6), 'yyyy-MM-dd')));
-    void syncDailyLogToServer(next, Boolean(session?.isDemo));
+    void syncDailyLogToServer(next);
   };
 
   const weighIn = async () => {
@@ -154,7 +154,7 @@ export default function Dashboard({
       daily_water_goal_ml: nextTargets.waterMl,
       updated_at: new Date().toISOString(),
     });
-    await syncProfileToServer(updatedProfile, Boolean(session?.isDemo));
+    await syncProfileToServer(updatedProfile);
     await refreshProfile();
     setWeightInput('');
   };
@@ -190,14 +190,14 @@ export default function Dashboard({
       type: profile?.track_type === 'gym' ? 'strength' : 'walk',
     });
     setLog(next);
-    void syncDailyLogToServer(next, Boolean(session?.isDemo));
+    void syncDailyLogToServer(next);
     setWorkoutName('');
   };
 
   const handleDeleteMeal = (id: string) => {
     if (!userId) return;
     deleteMeal(userId, id);
-    void syncDeleteMealToServer(id, userId, Boolean(session?.isDemo));
+    void syncDeleteMealToServer(id, userId);
     if (inspectMeal?.id === id) setInspectMeal(null);
     reload();
   };
@@ -218,7 +218,7 @@ export default function Dashboard({
     });
     if (updated) {
       setInspectMeal(updated);
-      void syncAddMealToServer(updated, Boolean(session?.isDemo));
+      void syncAddMealToServer(updated);
     }
     setEditCalories('');
     reload();

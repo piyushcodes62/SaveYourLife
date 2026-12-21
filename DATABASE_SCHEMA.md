@@ -87,6 +87,7 @@
 
 ---
 
-## Notes on Local Demo Mode
-- Demo mode (`isDemo: true`) never touches Supabase/PostgreSQL; it stores data only in `localStorage` and resets locally.
+## Notes on Local Cache & Retired Demo Data
+- There is no local demo mode: the former "Try Demo Profile" sandbox, its seeded records, and its session key were removed. Startup cleanup deletes any legacy `syl_demo_session_v1` key and `usr_demo_alex` profile/meals/logs/outbox entries.
+- The legacy nullable `profiles.phone` column remains in the schema from migration `20261217100000_align_schema_and_security.sql` for migration compatibility, but the app no longer writes or returns phone numbers; no phone/SMS verification is offered.
 - The offline sync outbox is client-side `localStorage` (`syl_sync_outbox_v1_<userId>`), not a database table.

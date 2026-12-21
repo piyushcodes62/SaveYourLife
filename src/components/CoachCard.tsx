@@ -27,7 +27,7 @@ export default function CoachCard({
   todayLog: DailyLog | null;
   recentLogs: DailyLog[];
 }) {
-  const { session, profile, entitlements, refreshProfile } = useAuth();
+  const { profile, entitlements, refreshProfile } = useAuth();
   const [messages, setMessages] = useState<CoachMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -57,7 +57,7 @@ export default function CoachCard({
       ai_consent: !profile.ai_consent,
       updated_at: new Date().toISOString(),
     });
-    await syncProfileToServer(updated, Boolean(session?.isDemo));
+    await syncProfileToServer(updated);
     await refreshProfile();
   };
 

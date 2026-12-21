@@ -1,6 +1,6 @@
 # SaveYourLife — Privacy Policy
 
-**Last Updated:** 2026-12-19
+**Last Updated:** 2026-12-21
 **Status:** Engineering draft — must be reviewed by qualified legal counsel before commercial launch or enabling payments.
 
 ---
@@ -16,25 +16,25 @@ SaveYourLife caches the following in your browser's `localStorage` (under `syl_*
 - Logged meals and nutrition breakdown (calories, macros, fiber/sugar/sodium, food safety grade/notes).
 - Daily wellness logs (steps, water intake, weight, sleep hours, workouts).
 - **Offline sync outbox** (`syl_sync_outbox_v1_<userId>`): when you are signed in, changes that could not yet reach the server are queued here and retried while the app is open, then cleared after successful sync.
-- Demo mode state (`syl_demo_session_v1`) if you use the local demo profile.
+- Legacy local demo sandbox keys (`syl_demo_session_v1`, `usr_demo_alex` records) are purged at startup and are no longer created.
 
 > **Browser storage notice:** Data in `localStorage` is **not encrypted** and is readable by JavaScript running on the same origin. Avoid using shared or public devices for sensitive health information.
 
 ---
 
-## 3. Account & Cloud Data (When Live Authentication Is Configured)
-When the operator has configured Supabase:
+## 3. Account & Cloud Data (Live)
+When Supabase is configured (live in production):
 - Registration, sign-in, email verification, and password recovery are handled via the server-side BFF `/api/auth` backed by **Supabase Auth**. Your email address, hashed password, and session tokens are managed by Supabase; active session tokens are held in `HttpOnly` cookies (`syl_at`, `syl_rt`) not readable by browser JavaScript.
 - Your profile, logged meals, daily logs, and saved foods are stored in **Supabase PostgreSQL** with Row Level Security restricting each row to your authenticated user ID. Subscription entitlement records are server-managed and readable only by you.
-- **Optional phone number:** validated in E.164 format only; SMS OTP verification is currently **unavailable** (no SMS provider is connected), and `phoneVerified` is always false.
+- **No phone/SMS data:** phone numbers are not collected, and SMS verification/recovery is not offered. Email is the only verification and account-recovery channel.
 - **Rate limiting & abuse prevention:** the server processes your IP address and a one-way keyed hash (using a server-side secret pepper) of your email identifier to enforce rate limits, cooldowns, and lockouts. IP addresses are obtained from the hosting platform's trusted proxy header (or the socket address); spoofed client headers are ignored.
-- **AI usage logs:** per-user daily request counts, token counts, and estimated cost are stored server-side for quota and cost control. Raw email/phone are not included.
+- **AI usage logs:** per-user daily request counts, token counts, and estimated cost are stored server-side for quota and cost control. Raw email addresses are not included.
 - **Payment records (if billing is later enabled):** payment provider events, subscription identifiers, status, and amounts in INR are stored server-side for entitlement and audit purposes. Card/UPI credentials are handled by the payment provider, not SaveYourLife.
 
 ---
 
 ## 4. Analytics
-Usage events are recorded server-side as low-cardinality event names with a **hashed user identifier** (never plain email/phone) and an allowlisted metadata object (keys such as `trackType`, `goal`, `cycle`, `source`, `plan`, `mode`, `entry`, `route`; enum values checked; free-text strings stripped of control characters and capped at 40 characters; unknown keys/objects dropped). Only administrators can read aggregate analytics, via a server-enforced admin role check.
+Usage events are recorded server-side as low-cardinality event names with a **hashed user identifier** (never plain email) and an allowlisted metadata object (keys such as `trackType`, `goal`, `cycle`, `source`, `plan`, `mode`, `entry`, `route`; enum values checked; free-text strings stripped of control characters and capped at 40 characters; unknown keys/objects dropped). Only administrators can read aggregate analytics, via a server-enforced admin role check.
 
 ---
 
@@ -58,7 +58,7 @@ Usage events are recorded server-side as low-cardinality event names with a **ha
 ## 7. Exporting, Resetting & Deleting Your Data
 From **Settings** (and **Progress**):
 1. **Export Data (JSON):** downloads your profile, meals, daily logs, saved foods, and account email.
-2. **Re-sync Local Cache (signed-in):** replaces the local cache with server-authoritative data (pending offline changes in the outbox are preserved and retried). **Demo mode:** Reset Demo Data clears demo/local `syl_*` keys.
+2. **Re-sync Local Cache (signed-in):** replaces the local cache with server-authoritative data (pending offline changes in the outbox are preserved and retried). Clearing browser storage removes only the local cache; server records remain until account deletion.
 3. **Delete Account:** enter `DELETE MY ACCOUNT` to permanently delete your Supabase Auth user and associated records (cascaded by foreign keys). This requires the operator to have configured the server `SUPABASE_SERVICE_ROLE_KEY`; if not configured, the server refuses the request (no partial deletion or fake success) and your local data is kept.
 4. Clearing browser storage or using a different browser does not delete server-side records; use Delete Account for that.
 

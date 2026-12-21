@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-12-21
 **Code State:** Deployed to Netlify (`saveyourlife-app.netlify.app`); Supabase project `saveyourlife-app` provisioned with all four migrations applied and production env vars configured.
-**Verification:** Local `typecheck`, `lint`, `test` (19/19), `build`, `audit` (0 vulnerabilities) pass. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. Razorpay, custom SMTP, Groq, USDA, and Upstash remain unconfigured (features truthfully disabled/degraded; payments disabled).
+**Verification:** Local `typecheck`, `lint`, `test` (20/20), `build`, `audit` (0 vulnerabilities) pass. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. The "Try Demo Profile" sandbox and phone/SMS verification fields were removed. Razorpay, custom SMTP, Groq, USDA, and Upstash remain unconfigured (features truthfully disabled/degraded; payments disabled).
 
 This document lists the security and reliability fixes implemented in the current codebase, grouped by area.
 
@@ -17,9 +17,9 @@ This document lists the security and reliability fixes implemented in the curren
   - Sets **`HttpOnly; SameSite=Lax; Path=/`** cookies (`syl_at`, `syl_rt`, with `Secure` on HTTPS) so JWTs are never stored in localStorage or exposed to client JS.
   - Enforces same-origin checks (`isSameOriginRequest`) on state-changing requests.
   - Supabase provider calls have a 9-second AbortController timeout (`server/supabaseServer.ts`).
-- **Demo mode preserved honestly**: "Try Demo Profile" is an explicit local-only sandbox (`isDemo: true`, 7-day preloaded data, no fake credentials, no server sync).
+- **Local demo sandbox removed**: the "Try Demo Profile" CTA, demo session/seed storage (`syl_demo_session_v1`, `usr_demo_alex`), `isDemo` sync bypasses, and demo-only UI branches were deleted; startup cleanup purges any legacy demo cache left in browsers.
 
-## 2. Email Verification, Password Reset & Phone Status
+## 2. Email Verification, Password Reset & Removal of Phone/SMS
 - **Email verification** (`server/authHandlers.ts`, `src/pages/Login.tsx`):
   - Registration sends a real Supabase verification email and **never** issues a session before verification.
   - Login blocks unverified accounts (`403 EMAIL_NOT_VERIFIED`).
@@ -28,9 +28,9 @@ This document lists the security and reliability fixes implemented in the curren
   - `forgot-password` triggers a real Supabase recovery email with uniform anti-enumeration response.
   - `reset-password` validates password policy, accepts a single-use `token_hash` or recovery OTP, updates the password, **invalidates all existing sessions via `/logout?scope=global`**, and clears auth cookies.
   - Callback tokens/hashes are stripped from the address bar with `history.replaceState`.
-- **Phone verification (`server/validation.ts`, `src/pages/Login.tsx`, `src/App.tsx`)**:
-  - Optional phone numbers are validated in E.164 format (`+[country][number]`).
-  - SMS OTP is explicitly labelled **Unavailable (no SMS provider configured)** and `phoneVerified` is always `false`; no fake success.
+- **Phone/SMS verification removed** (`server/validation.ts`, `server/authHandlers.ts`, `server/dataHandler.ts`, `src/pages/Login.tsx`, `src/App.tsx`):
+  - Removed the optional phone input, E.164 validation helper, "SMS OTP reset" / "Phone verification" unavailable cards, and all `phone`, `phoneVerified`, `phoneProvided`, `phoneVerificationAvailable`, and `smsProvider` fields from auth/data responses and payloads.
+  - Email is now the sole verification and recovery channel; no unverified phone numbers are collected or stored.
 
 ## 3. Server-Side Rate Limiting, Lockouts & Anti-Enumeration
 - **Rate limiter** (`server/rateLimit.ts`):
@@ -49,7 +49,7 @@ This document lists the security and reliability fixes implemented in the curren
 
 ## 4. Third-Party API Key Protection
 - Removed API key inputs and localStorage persistence from the frontend.
-- **Groq AI Coach** (`server/coachHandler.ts`, `src/lib/coach.ts`): proxied via rate-limited `/api/coach` using server-only `GROQ_API_KEY`; gracefully returns local-coach mode when unset. Meal context is sent only when `ai_consent` is true. Daily quotas: 5/day Free, 50/day Pro, 3/day/IP for demo/unauthenticated.
+- **Groq AI Coach** (`server/coachHandler.ts`, `src/lib/coach.ts`): proxied via rate-limited `/api/coach` using server-only `GROQ_API_KEY`; gracefully returns local-coach mode when unset. Meal context is sent only when `ai_consent` is true. Daily quotas: 5/day Free, 50/day Pro, 3/day/IP for unauthenticated requests.
 - **USDA FoodData Central** (`server/foodHandler.ts`, `src/lib/food.ts`): proxied via `/api/food` using server-only `USDA_API_KEY`; `DEMO_KEY` is rejected; gracefully disabled when unset, preserving Open Food Facts + local verified DB.
 - **Supabase Edge Function** (`supabase/config.toml`, `supabase/functions/coach/index.ts`): `verify_jwt = true`, requires bearer auth, and restricts CORS via `ALLOWED_ORIGIN`.
 
@@ -61,11 +61,11 @@ This document lists the security and reliability fixes implemented in the curren
   - Deduplicates profile/daily-log ops, collapses pending add+delete pairs, drops permanent 4xx responses, retries network/auth/429/5xx with `online` listener + 15s retry timer.
   - `bootstrapUserData(..., { preserveLocal })` avoids overwriting optimistic cache while items are pending; pending count exposed via `syl-sync-status` event and a UI banner with manual **Retry now**.
   - Outbox is cleared on scoped user reset and full app reset.
-- **Reset semantics** (`src/App.tsx`, `src/lib/AuthProvider.tsx`): signed-in "Re-sync Local Cache" re-bootstraps from the server (no longer drops users to onboarding by re-reading empty cache); demo users can reset demo data. `refreshProfile()` now flushes/re-bootstraps from server for signed-in accounts.
+- **Reset semantics** (`src/App.tsx`, `src/lib/AuthProvider.tsx`): "Re-sync Local Cache" re-bootstraps from the server (no longer drops users to onboarding by re-reading empty cache). `refreshProfile()` now flushes/re-bootstraps from server for signed-in accounts.
 - **Account deletion UX**: requires server `200` + `authDeleted === true` before clearing local data; otherwise shows the server error and preserves local data.
 - **Reminders**: enabling checks/requests `Notification` permission and reports denial/unavailability; reminder check runs every 30s with per-day/minute dedupe; Settings discloses that reminders only fire while the app is open in a tab.
 - **Accessibility/routing**: `aria-current` on nav, dialog roles/labels for Settings/Pricing/Privacy, close-button `aria-label`s, and `popstate` handling for public routes.
-- **Input/URL hardening**: strict email/phone/password validation, `sanitizeImageUrl()` (`https:` only), OCR upload MIME/size limits, numeric bounds checks across Dashboard/Settings/Scanner/LabelCheck.
+- **Input/URL hardening**: strict email/password validation, `sanitizeImageUrl()` (`https:` only), OCR upload MIME/size limits, numeric bounds checks across Dashboard/Settings/Scanner/LabelCheck.
 - Removed inline `onload` handler from `index.html`; bound Vite dev/preview server to `127.0.0.1:5173` (`strictPort`).
 
 ## 6. HTTP Security Headers & CSP

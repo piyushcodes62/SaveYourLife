@@ -1,4 +1,4 @@
-import { format, subDays } from 'date-fns';
+import { format } from 'date-fns';
 import type {
   DailyLog,
   DietaryPreference,
@@ -11,11 +11,10 @@ import type {
   ActivityLevel,
   WorkoutEntry,
 } from './types';
-import { computeTargets } from './nutrition.ts';
 
 // ---------------------------------------------------------------------------
 // Hardened Local-First Health Data Store (browser localStorage)
-// - Stores ONLY local health/nutrition logs, profile preferences, and demo sandbox data.
+// - Stores ONLY local health/nutrition logs and profile preferences.
 // - Real user authentication, sessions, email verification, and password resets are
 //   managed server-side (/api/auth -> Supabase Auth), NEVER in localStorage.
 // - Browser storage is unencrypted and accessible to same-origin scripts; all reads
@@ -26,7 +25,6 @@ const KEYS = {
   PROFILES: 'syl_profiles_v2',
   MEALS: 'syl_meals_v2',
   DAILY_LOGS: 'syl_daily_logs_v2',
-  DEMO_SESSION: 'syl_demo_session_v1',
 } as const;
 
 const LEGACY_UNSAFE_KEYS = [
@@ -34,18 +32,18 @@ const LEGACY_UNSAFE_KEYS = [
   'syl_session_v2',
   'syl_otps_v2',
   'syl_app_settings_v2',
+  'syl_demo_session_v1',
 ] as const;
+
+const RETIRED_DEMO_USER_ID = 'usr_demo_alex';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface AppSession {
   userId: string;
   email: string;
-  phone: string | null;
   fullName: string | null;
   emailVerified: boolean;
-  phoneVerified: false;
-  isDemo: boolean;
 }
 
 export function purgeLegacyUnsafeStorage(): void {
@@ -53,6 +51,27 @@ export function purgeLegacyUnsafeStorage(): void {
     for (const k of LEGACY_UNSAFE_KEYS) {
       localStorage.removeItem(k);
     }
+    // Scrub any profile/log data left behind by the retired local demo profile.
+    const profiles = readProfilesMap();
+    if (RETIRED_DEMO_USER_ID in profiles) {
+      delete profiles[RETIRED_DEMO_USER_ID];
+      writeJson(KEYS.PROFILES, profiles);
+    }
+    const meals = readMealsArray();
+    if (meals.some((m) => m.user_id === RETIRED_DEMO_USER_ID)) {
+      writeJson(
+        KEYS.MEALS,
+        meals.filter((m) => m.user_id !== RETIRED_DEMO_USER_ID),
+      );
+    }
+    const logs = readDailyLogsArray();
+    if (logs.some((l) => l.user_id === RETIRED_DEMO_USER_ID)) {
+      writeJson(
+        KEYS.DAILY_LOGS,
+        logs.filter((l) => l.user_id !== RETIRED_DEMO_USER_ID),
+      );
+    }
+    localStorage.removeItem(`syl_sync_outbox_v1_${RETIRED_DEMO_USER_ID}`);
   } catch {
     // Ignore storage access errors in restricted browser contexts
   }
@@ -147,7 +166,6 @@ function sanitizeProfile(raw: unknown): Profile | null {
   return {
     id: raw.id.slice(0, 128),
     email: raw.email.slice(0, 254),
-    phone: typeof raw.phone === 'string' ? raw.phone.slice(0, 24) : null,
     full_name: typeof raw.full_name === 'string' ? raw.full_name.slice(0, 80) : null,
     track_type: raw.track_type as TrackType,
     goal: raw.goal as Goal,
@@ -435,207 +453,4 @@ export function addWorkoutToDate(
     { ...workout, id: `wk_${randomHex(4)}`, logged_at: new Date().toISOString() },
   ];
   return upsertDailyLog(userId, logDate, { workouts: nextWorkouts });
-}
-
-// ---- Portfolio Demo Sandbox (clearly labelled, local-only, no fake auth) ----
-
-export const DEMO_USER_ID = 'usr_demo_alex';
-
-function isDemoMarker(v: unknown): v is { active: true; userId: string } {
-  return isPlainRecord(v) && v.active === true && v.userId === DEMO_USER_ID;
-}
-
-export function getDemoPortfolioSession(): AppSession | null {
-  const marker = readValidatedJson<{ active: true; userId: string } | null>(
-    KEYS.DEMO_SESSION,
-    null,
-    (v): v is { active: true; userId: string } | null => v === null || isDemoMarker(v),
-  );
-  if (!marker) return null;
-  return {
-    userId: DEMO_USER_ID,
-    email: 'demo@saveyourlife.portfolio',
-    phone: null,
-    fullName: 'Alex Rivera (Demo)',
-    emailVerified: false,
-    phoneVerified: false,
-    isDemo: true,
-  };
-}
-
-export function clearDemoPortfolioSession(): void {
-  try {
-    localStorage.removeItem(KEYS.DEMO_SESSION);
-  } catch {
-    // ignore
-  }
-}
-
-export function activateDemoPortfolioSession(): AppSession {
-  const existingProfile = getProfile(DEMO_USER_ID);
-  if (!existingProfile) {
-    const targets = computeTargets({
-      sex: 'male',
-      age: 28,
-      heightCm: 176,
-      weightKg: 74.5,
-      activityLevel: 'moderate',
-      goal: 'lose',
-      trackType: 'gym',
-    });
-
-    upsertProfile({
-      id: DEMO_USER_ID,
-      email: 'demo@saveyourlife.portfolio',
-      phone: null,
-      full_name: 'Alex Rivera (Demo)',
-      track_type: 'gym',
-      goal: 'lose',
-      sex: 'male',
-      age: 28,
-      height_cm: 176,
-      weight_kg: 74.5,
-      activity_level: 'moderate',
-      daily_calorie_goal: targets.calories,
-      daily_step_goal: targets.steps,
-      daily_water_goal_ml: targets.waterMl,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-
-    const existingLogs = getDailyLogs(DEMO_USER_ID);
-    if (existingLogs.length === 0) {
-      const sampleSteps = [7400, 9600, 8200, 10800, 6900, 9900, 6450];
-      const sampleWeights = [75.4, 75.2, null, 75.0, 74.8, null, 74.5];
-      const sampleWater = [2250, 2750, 2500, 3000, 2000, 2750, 1500];
-      const sampleSleep = [7.0, 7.5, 6.8, 8.0, 7.2, 7.6, 7.4];
-
-      for (let i = 6; i >= 0; i--) {
-        const dayStr = format(subDays(new Date(), i), 'yyyy-MM-dd');
-        const idx = 6 - i;
-        upsertDailyLog(DEMO_USER_ID, dayStr, {
-          steps: sampleSteps[idx],
-          weight_kg: sampleWeights[idx],
-          water_ml: sampleWater[idx],
-          sleep_hours: sampleSleep[idx],
-          workouts:
-            idx % 2 === 0
-              ? [
-                  {
-                    id: `wk_demo_${idx}`,
-                    name: idx === 6 ? 'Morning Push Strength' : 'Upper Body & Core',
-                    duration_min: 40,
-                    calories_burned: 260,
-                    type: 'strength',
-                    logged_at: `${dayStr}T08:00:00`,
-                  },
-                ]
-              : [],
-        });
-
-        if (i > 0) {
-          addMeal({
-            user_id: DEMO_USER_ID,
-            name: 'Rolled oats with milk & almonds',
-            brand: 'Whole food',
-            barcode: null,
-            meal_type: 'breakfast',
-            serving_g: 250,
-            calories: 380,
-            protein_g: 15,
-            carbs_g: 52,
-            fat_g: 12,
-            fiber_g: 7,
-            sugar_g: 9,
-            sodium_mg: 90,
-            nutri_score: 'A',
-            safety_grade: 'A',
-            additives_count: 0,
-            logged_at: `${dayStr}T08:45:00`,
-          });
-          addMeal({
-            user_id: DEMO_USER_ID,
-            name: 'Dal, 2 whole-wheat rotis & paneer',
-            brand: 'Home cooked',
-            barcode: null,
-            meal_type: 'lunch',
-            serving_g: 380,
-            calories: 640,
-            protein_g: 32,
-            carbs_g: 70,
-            fat_g: 24,
-            fiber_g: 12,
-            sugar_g: 5,
-            sodium_mg: 620,
-            nutri_score: 'A',
-            safety_grade: 'A',
-            additives_count: 0,
-            logged_at: `${dayStr}T13:15:00`,
-          });
-          addMeal({
-            user_id: DEMO_USER_ID,
-            name: 'Grilled chicken bowl with rice',
-            brand: 'Home cooked',
-            barcode: null,
-            meal_type: 'dinner',
-            serving_g: 360,
-            calories: 560,
-            protein_g: 44,
-            carbs_g: 58,
-            fat_g: 14,
-            fiber_g: 5,
-            sugar_g: 3,
-            sodium_mg: 540,
-            nutri_score: 'A',
-            safety_grade: 'A',
-            additives_count: 0,
-            logged_at: `${dayStr}T20:00:00`,
-          });
-        }
-      }
-
-      const todayStr = format(new Date(), 'yyyy-MM-dd');
-      addMeal({
-        user_id: DEMO_USER_ID,
-        name: 'Greek yogurt & oats bowl',
-        brand: 'Whole food',
-        barcode: null,
-        meal_type: 'breakfast',
-        serving_g: 240,
-        calories: 340,
-        protein_g: 24,
-        carbs_g: 40,
-        fat_g: 8,
-        fiber_g: 5,
-        sugar_g: 8,
-        sodium_mg: 95,
-        nutri_score: 'A',
-        safety_grade: 'A',
-        additives_count: 0,
-        logged_at: `${todayStr}T08:30:00`,
-      });
-      addMeal({
-        user_id: DEMO_USER_ID,
-        name: 'Tandoori chicken & brown rice',
-        brand: 'Home cooked',
-        barcode: null,
-        meal_type: 'lunch',
-        serving_g: 320,
-        calories: 510,
-        protein_g: 42,
-        carbs_g: 48,
-        fat_g: 13,
-        fiber_g: 4,
-        sugar_g: 2,
-        sodium_mg: 560,
-        nutri_score: 'A',
-        safety_grade: 'A',
-        additives_count: 0,
-        logged_at: `${todayStr}T13:10:00`,
-      });
-    }
-  }
-
-  writeJson(KEYS.DEMO_SESSION, { active: true, userId: DEMO_USER_ID });
-  return getDemoPortfolioSession()!;
 }

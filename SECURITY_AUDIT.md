@@ -36,7 +36,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 | --- | --- | --- |
 | `npm run typecheck` | **Pass** | `tsc --noEmit` for app and node configs |
 | `npm run lint` | **Pass** | ESLint 9 with TypeScript ESLint; 0 warnings |
-| `npm test` | **Pass** | `node --test tests/*.test.ts`: 19 passed, 0 failed (~4.1s) |
+| `npm test` | **Pass** | `node --test tests/*.test.ts`: 20 passed, 0 failed (~4.3s) |
 | `npm run build` | **Pass** | `vite build`: 2,560 modules; index + lazy chunks + vendor chunks emitted to `dist/` |
 | `npm audit` | **Pass** | 0 info/low/moderate/high/critical vulnerabilities |
 | `npm audit --omit=dev` | **Pass** | 0 vulnerabilities |
@@ -44,8 +44,8 @@ The current working tree replaces that design with a server-mediated Supabase Au
 | `.env` handling | **Pass** | `.env`, `.env.local`, `.env.*.local` ignored by `.gitignore`; no secrets in `.env.example` |
 | Live production checks (2026-12-21) | **Pass** | **60/60** E2E checks + **17/17** OTP/reset checks against https://saveyourlife-app.netlify.app and Supabase project `saveyourlife-app` (auth, lockouts/cooldowns, data/RLS, entitlements, analytics, deletion); test data cleaned up |
 
-**Security test suite coverage (`tests/security.test.ts`, 19 tests):**
-1. Validation: strict email, E.164 phone, password policy
+**Security test suite coverage (`tests/security.test.ts`, 20 tests):**
+1. Validation: strict email and password policy
 2. Nutrition equations and bounds
 3. Unconfigured Supabase auth returns 503 (never fakes success)
 4. Cross-origin POST rejected (CSRF/origin check)
@@ -64,6 +64,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 17. Analytics metadata allowlist; saved-foods 250 quota; owner-scoped UUID meal upsert
 18. Delete-account fails closed without service role; cascades admin auth delete when configured
 19. Registration provider errors normalized without account enumeration
+20. Auth status exposes email-only verification capabilities (no phone/SMS fields)
 
 ---
 
@@ -85,14 +86,14 @@ The current working tree replaces that design with a server-mediated Supabase Au
 | **M-05** | Medium | Dependency audit initially reported 12 vulnerabilities (1 high `brace-expansion`, 9 moderate, 2 low; dev toolchain chain incl. eslint/typescript-eslint/vite). | Ran `npm audit fix` and verified toolchain upgrades (`eslint@9.39.5`, `typescript-eslint@8.76.0`, `vite@7.3.8`, `typescript@5.6.3`, `postcss@8.5.30`); re-ran typecheck/lint/test/build. | `npm audit` reports 0 vulnerabilities. |
 | **L-01** | Low | Client sync calls were fire-and-forget; failed/offline writes were silently dropped with no retry or user feedback. | New `src/lib/sync.ts` persistent per-user outbox (`syl_sync_outbox_v1_<userId>`): dedupes profile/daily-log ops, collapses add+delete pairs, flushes sequentially with 12s timeout, drops permanent 4xx, retries network/401/403/429/5xx, `online` listener + 15s retry timer, `syl-sync-status` event, pending-count banner with Retry in `App.tsx`. `AuthProvider` flushes before bootstrap and preserves optimistic local cache while ops remain pending. | Code review, typecheck, lint, build; **no browser offline E2E test yet**. |
 | **L-02** | Low | Local meal IDs used `meal_<hex>` which PostgreSQL `uuid` columns reject. | `src/lib/storage.ts` generates UUID v4 via `crypto.randomUUID()` with `getRandomValues` fallback; legacy non-UUID IDs are skipped by sync delete. | Storage test asserts UUID format. |
-| **L-03** | Low | UX defects: Settings "Reset Local Data" cleared signed-in cache then re-read empty local cache (dropped user to onboarding); reminder checkbox enabled even when notification permission denied/unavailable; reminder timer could double-fire and missed mid-minute start; modal close buttons lacked labels; public routes ignored browser back/forward. | `App.tsx`: signed-in action is now "Re-sync Local Cache" (server-authoritative bootstrap; demo clears local data only); reminder toggle requests/checks permission and reports errors; reminder check runs every 30s with per-day/minute dedupe guard and in-UI disclosure that reminders only fire while the app is open; dialog roles/labels added; `popstate` listener syncs public routes. `PricingModal`/`PrivacyModal` got dialog semantics and aria-labels; `PrivacyModal` content updated. | Typecheck/lint/build pass; browser smoke **pending** at time of writing (see final report). |
+| **L-03** | Low | UX defects: Settings "Reset Local Data" cleared signed-in cache then re-read empty local cache (dropped user to onboarding); reminder checkbox enabled even when notification permission denied/unavailable; reminder timer could double-fire and missed mid-minute start; modal close buttons lacked labels; public routes ignored browser back/forward. | `App.tsx`: action is now "Re-sync Local Cache" (server-authoritative bootstrap); reminder toggle requests/checks permission and reports errors; reminder check runs every 30s with per-day/minute dedupe guard and in-UI disclosure that reminders only fire while the app is open; dialog roles/labels added; `popstate` listener syncs public routes. `PricingModal`/`PrivacyModal` got dialog semantics and aria-labels; `PrivacyModal` content updated. | Typecheck/lint/build pass; browser smoke **pending** at time of writing (see final report). |
 
 ### 3.2 Previously Remediated Issues (Verified in Current Working Tree)
 
 | Baseline ID | Original Issue | Current Status |
 | --- | --- | --- |
 | CRIT-01/02 | Client-only localStorage auth and weak SHA-256/FNV password hashing | Fixed: server-side Supabase Auth BFF (`server/authHandlers.ts`), HttpOnly `syl_at`/`syl_rt` cookies (`Secure` on HTTPS, `SameSite=Lax`), legacy unsafe local keys purged (`purgeLegacyUnsafeStorage`). |
-| CRIT-03/04 | Fake client OTP recovery rendered in UI; no real email/phone verification | Fixed: real Supabase verification/recovery flows; OTPs never displayed; unverified accounts cannot sign in (403 `EMAIL_NOT_VERIFIED`); phone SMS explicitly labelled Unavailable (`phoneVerified: false`). |
+| CRIT-03/04 | Fake client OTP recovery rendered in UI; no real email/phone verification | Fixed: real Supabase email verification/recovery flows; OTPs never displayed; unverified accounts cannot sign in (403 `EMAIL_NOT_VERIFIED`). Phone/SMS fields and the former local demo sandbox were removed entirely; email is the sole verification channel. |
 | CRIT-05 | No server rate limiting | Fixed: `server/rateLimit.ts` with Upstash Redis → Supabase Postgres RPC → memory backends, IP + hashed-email limits, 60s cooldowns, 5-failure 15m lockouts, HTTP 429 + `Retry-After`. |
 | CRIT-06 | Unauthenticated coach Edge Function; 2 critical npm advisories | Fixed: `supabase/config.toml` sets `verify_jwt = true`; Edge Function requires bearer auth and restricts CORS via `ALLOWED_ORIGIN`; `npm audit` now 0. |
 | HIGH-01 | User API keys / `DEMO_KEY` in frontend & localStorage | Fixed: removed key inputs/local storage; Groq and USDA moved to server proxies (`/api/coach`, `/api/food`) using server env keys; `DEMO_KEY` rejected. |
@@ -120,7 +121,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 | **Analytics endpoint** | Unauthenticated, rate-limited 30/min/IP; silently persists nothing when service role is absent. Allowlisted low-cardinality metadata only, but a determined caller could inflate event counts if service role is configured. | Monitor volume or add bot protection/WAF; admin metrics remain behind authenticated `role='admin'` check. |
 | **Bot / credential-stuffing protection** | Server rate limits and lockouts exist, but no CAPTCHA, WAF, or breach-password check. | Add WAF/bot protection and optional CAPTCHA on auth if abuse appears; consider leaked-password protection in Supabase. |
 | **MFA / advanced account security** | Not implemented (email/password only); no email-change flow or session management UI. | Future roadmap item; Supabase supports MFA enrollment if required. |
-| **Phone verification** | Intentionally unavailable; no SMS provider configured (`phoneVerified: false`). | Connect SMS provider + server verification endpoint if phone auth becomes a requirement. |
+| **Phone/SMS verification** | Not offered — no phone numbers are collected, no SMS provider is integrated, and `phone`/`phoneVerified`/`phoneVerificationAvailable`/`smsProvider` fields were removed from UI and API responses. | Add a dedicated SMS provider + server verification endpoint if phone auth becomes a requirement. |
 | **Browser storage & offline outbox** | Local cache and per-user outbox (`syl_sync_outbox_v1_<userId>`) are unencrypted localStorage and readable by same-origin scripts. XSS sink scan is clean and CSP is configured, but this remains a client-side trust boundary. | Documented in privacy policy; avoid shared devices; keep CSP/dependency hygiene; consider encrypting/limiting local cache in future. |
 | **Offline sync E2E** | Outbox logic passed static/type checks but was not exercised in a real browser offline scenario yet. | Browser smoke test online/offline/retry before production launch (see final report). |
 | **Observability & incident response** | No error tracking, structured logging pipeline, alerting, backup/restore drill, or rate-limit dashboards. | Add Sentry/OpenTelemetry with PII scrubbing, uptime/cost alerts, Supabase backups verification. |

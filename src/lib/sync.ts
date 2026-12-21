@@ -296,33 +296,25 @@ export async function bootstrapUserData(
   }
 }
 
-export async function syncProfileToServer(profile: Profile, isDemo: boolean): Promise<boolean> {
-  if (isDemo) return true;
+export async function syncProfileToServer(profile: Profile): Promise<boolean> {
   enqueueOp(profile.id, { kind: 'profile', profile });
   return (await flushSyncOutbox(profile.id)) === 0;
 }
 
-export async function syncAddMealToServer(meal: Meal, isDemo: boolean): Promise<boolean> {
-  if (isDemo) return true;
+export async function syncAddMealToServer(meal: Meal): Promise<boolean> {
   if (!UUID_RE.test(meal.id)) return true;
   enqueueOp(meal.user_id, { kind: 'meal-add', meal });
   return (await flushSyncOutbox(meal.user_id)) === 0;
 }
 
-export async function syncDeleteMealToServer(
-  mealId: string,
-  ownerId: string,
-  isDemo: boolean,
-): Promise<boolean> {
-  if (isDemo) return true;
+export async function syncDeleteMealToServer(mealId: string, ownerId: string): Promise<boolean> {
   // Legacy local-only ids were never persisted server-side.
   if (!UUID_RE.test(mealId)) return true;
   enqueueOp(ownerId, { kind: 'meal-delete', mealId });
   return (await flushSyncOutbox(ownerId)) === 0;
 }
 
-export async function syncDailyLogToServer(log: DailyLog, isDemo: boolean): Promise<boolean> {
-  if (isDemo) return true;
+export async function syncDailyLogToServer(log: DailyLog): Promise<boolean> {
   enqueueOp(log.user_id, { kind: 'daily-log', log });
   return (await flushSyncOutbox(log.user_id)) === 0;
 }

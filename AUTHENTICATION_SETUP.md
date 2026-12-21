@@ -59,15 +59,15 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 
 - State-changing requests require same-origin (`Origin`/`Sec-Fetch-Site`/host validation).
 - Provider calls have a 9-second timeout (`server/supabaseServer.ts`).
-- Legacy client-side auth keys (`syl_users_v2`, `syl_session_v2`, `syl_otps_v2`) are purged at startup and no longer used.
+- Legacy client-side auth keys and retired local demo data (`syl_users_v2`, `syl_session_v2`, `syl_otps_v2`, `syl_app_settings_v2`, `syl_demo_session_v1`, `usr_demo_alex` profile/meals/logs/outbox) are purged at startup and no longer used.
 
 ---
 
-## 4. Phone / SMS Verification Status
+## 4. Phone / SMS Verification (Not Offered)
 
-- Phone inputs validate **E.164 format with country code** (e.g., `+919876543210`).
-- **SMS OTP verification is intentionally unavailable** and labelled as **Unavailable** in the UI because no SMS provider (Twilio, MessageBird, Vonage) is connected; `phoneVerified` is always `false`.
-- To enable later: configure a phone provider in Supabase **Authentication → Providers → Phone**, connect an SMS provider, and add a server-side verification endpoint.
+- Phone numbers are **not collected or stored**; the optional phone field, E.164 validation, and `phoneVerified`/`phoneVerificationAvailable`/`smsProvider` fields were removed.
+- `phoneVerificationAvailable: false`, `smsProvider`, and `phoneVerified` no longer appear in `/api/auth` responses; `status` returns only `configured` and the email/password feature flags.
+- Email is the sole verification and recovery channel. If phone/SMS auth is added later, connect a real SMS provider in Supabase and add a server-side verification endpoint rather than storing unverified numbers.
 
 ---
 

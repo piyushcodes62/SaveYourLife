@@ -9,7 +9,7 @@ import { handleBillingRequest, verifyRazorpaySignature } from '../server/billing
 import { evaluateSubscriptionRow, getPricingConfig } from '../server/entitlements.ts';
 import { hashIdentifier, MemoryRateLimitStore } from '../server/rateLimit.ts';
 import { extractClientIp } from '../server/http.ts';
-import { validateEmail, validateOptionalPhone, validatePasswordPolicy } from '../server/validation.ts';
+import { validateEmail, validatePasswordPolicy } from '../server/validation.ts';
 import { computeTargets } from '../src/lib/nutrition.ts';
 import type { NormalizedRequest } from '../server/http.ts';
 import type { SupabaseConfig } from '../server/supabaseServer.ts';
@@ -34,18 +34,31 @@ function makeReq(overrides: Partial<NormalizedRequest>): NormalizedRequest {
   };
 }
 
-test('Validation: strict email, E.164 phone, and password policy', () => {
+test('Validation: strict email and password policy', () => {
   assert.equal(validateEmail('User@Example.COM').ok, true);
   assert.equal(validateEmail('bad..email@example.com').ok, false);
   assert.equal(validateEmail('no-tld@localhost').ok, false);
 
-  assert.equal(validateOptionalPhone('').ok, true);
-  assert.equal(validateOptionalPhone('+91 98765-43210').ok, true);
-  assert.equal(validateOptionalPhone('9876543210').ok, false);
-
   assert.equal(validatePasswordPolicy('short1').ok, false);
   assert.equal(validatePasswordPolicy('12345678').ok, false);
   assert.equal(validatePasswordPolicy('StrongPass1!').ok, true);
+});
+
+test('Auth: status exposes email-only verification capabilities (no phone/SMS)', async () => {
+  const res = await handleAuthRequest(
+    makeReq({ method: 'GET', query: { action: 'status' } }),
+    { config: MOCK_CFG, rateLimit: new MemoryRateLimitStore() },
+  );
+  assert.equal(res.status, 200);
+  const body = res.body as Record<string, unknown>;
+  assert.equal(body.configured, true);
+  assert.equal(body.phoneVerificationAvailable, undefined);
+  assert.equal(body.smsProvider, undefined);
+  assert.deepEqual(body.features, {
+    emailVerification: true,
+    passwordReset: true,
+    serverRateLimiting: true,
+  });
 });
 
 test('Nutrition: Mifflin-St Jeor, TDEE, protein, fiber, sugar, sodium, water, and BMI', () => {
@@ -114,13 +127,15 @@ test('Auth: registration requires email verification, blocks unverified login, a
   const reg = await handleAuthRequest(
     makeReq({
       query: { action: 'register' },
-      body: { fullName: 'Alice', email: 'alice@example.com', phone: '+919876543210', password: 'Password123!' },
+      body: { fullName: 'Alice', email: 'alice@example.com', password: 'Password123!' },
     }),
     { config: MOCK_CFG, rateLimit: store, fetchFn: mockFetch },
   );
   assert.equal(reg.status, 201);
-  assert.equal((reg.body as Record<string, unknown>).verificationRequired, true);
-  assert.equal((reg.body as Record<string, unknown>).phoneVerified, false);
+  const regBody = reg.body as Record<string, unknown>;
+  assert.equal(regBody.verificationRequired, true);
+  assert.equal(regBody.phoneVerified, undefined);
+  assert.equal(regBody.phoneProvided, undefined);
   assert.equal(reg.headers['Set-Cookie'], undefined);
 
   const login = await handleAuthRequest(
@@ -465,7 +480,7 @@ test('Coach & Food proxies: quota limits, graceful disablement, and DEMO_KEY rej
   assert.equal((foodDemoBlocked.body as { usdaEnabled?: boolean }).usdaEnabled, false);
 });
 
-test('Storage hardening: prototype pollution resistance, corrupted data recovery, and scoped reset', async () => {
+test('Storage hardening: prototype pollution resistance, corrupted data recovery, scoped reset, and retired demo cleanup', async () => {
   const mem = new Map<string, string>();
   const mockLocalStorage = {
     get length() {
@@ -519,6 +534,23 @@ test('Storage hardening: prototype pollution resistance, corrupted data recovery
   storage.clearUserLocalData('u1');
   assert.equal(storage.getMeals('u1').length, 0);
   assert.equal(localStorage.getItem('unrelated_theme_pref'), 'dark');
+
+  // Retired demo sandbox keys and records are scrubbed by startup cleanup.
+  localStorage.setItem('syl_demo_session_v1', JSON.stringify({ active: true, userId: 'usr_demo_alex' }));
+  localStorage.setItem(
+    'syl_profiles_v2',
+    JSON.stringify({
+      usr_demo_alex: { id: 'usr_demo_alex', email: 'demo@local', track_type: 'gym', goal: 'maintain' },
+      u1: { id: 'u1', email: 'u1@example.com', track_type: 'gym', goal: 'maintain' },
+    }),
+  );
+  localStorage.setItem('syl_sync_outbox_v1_usr_demo_alex', '[]');
+  storage.purgeLegacyUnsafeStorage();
+  assert.equal(localStorage.getItem('syl_demo_session_v1'), null);
+  assert.equal(localStorage.getItem('syl_sync_outbox_v1_usr_demo_alex'), null);
+  const profilesAfter = JSON.parse(localStorage.getItem('syl_profiles_v2') || '{}') as Record<string, unknown>;
+  assert.equal('usr_demo_alex' in profilesAfter, false);
+  assert.equal('u1' in profilesAfter, true);
 });
 
 test('HTTP: spoofed forwarding headers are ignored unless a trusted proxy is configured', () => {

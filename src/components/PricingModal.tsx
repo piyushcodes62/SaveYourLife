@@ -56,10 +56,10 @@ export default function PricingModal({
 
   const handleCheckout = async () => {
     setFeedback(null);
-    if (!session || session.isDemo) {
+    if (!session) {
       setFeedback({
         tone: 'error',
-        text: 'Create and verify a real account before subscribing to SaveYourLife Pro.',
+        text: 'Sign in with a verified account before subscribing to SaveYourLife Pro.',
       });
       return;
     }
@@ -153,7 +153,6 @@ export default function PricingModal({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line bg-surface2 px-3.5 py-2.5 text-xs">
           <span className="text-muted">Current status</span>
           <div className="flex flex-wrap items-center gap-2">
-            {session?.isDemo && <Badge tone="warning">Demo sandbox</Badge>}
             <Badge tone={isPro ? 'brand' : 'neutral'}>{isPro ? 'Pro plan active' : 'Free plan active'}</Badge>
             <Badge tone="outline">Proposed launch pricing</Badge>
           </div>
@@ -268,9 +267,7 @@ export default function PricingModal({
                     : `Subscribe to Pro · ₹${price}`}
                 </Button>
                 <p className="text-center text-[11px] leading-relaxed text-muted">
-                  {session?.isDemo
-                    ? 'Demo sandbox cannot subscribe — create a verified account first.'
-                    : 'You will be redirected to the payment provider when checkout is enabled.'}
+                  You will be redirected to the payment provider when checkout is enabled.
                 </p>
               </div>
             )}

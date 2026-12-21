@@ -16,7 +16,7 @@ SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness
 - **Interactive 3D galaxy landing** — dependency-free Canvas 2D spiral galaxy with pointer tilt/parallax, click bursts, and scroll-driven falling stars in either direction. Respects reduced motion with a static frame.
 - **Clear Free/Pro pricing** — ₹29/month or ₹199/year proposed launch pricing (annual ≈ ₹17/month, ~43% savings), shown consistently across the landing page, pricing page, pricing modal, backend config, and docs.
 - **Privacy-first nutrition tooling** — barcode scanning (`@zxing/library`) and on-device label OCR (`tesseract.js`) run locally; OCR images never leave the device.
-- **Truthful integration states** — Supabase Auth/PostgreSQL RLS is live; unconfigured Razorpay, custom SMTP, Groq, or USDA features fail closed or degrade gracefully; demo mode is an explicit local-only sandbox.
+- **Truthful integration states** — Supabase Auth/PostgreSQL RLS is live; unconfigured Razorpay, custom SMTP, Groq, or USDA features fail closed or degrade gracefully. Email is the only verification/recovery channel; phone/SMS collection and the former local demo sandbox have been removed.
 
 ---
 
@@ -32,14 +32,14 @@ SaveYourLife is an everyday nutrition, barcode & label scanning, and AI wellness
   - Server-side Groq proxy when `GROQ_API_KEY` is configured, with consent-gated meal context; otherwise runs as the local Smart Coach.
   - Server-enforced daily quotas: 5/day Free, 50/day Pro.
 - **Auth & Accounts** (`server/authHandlers.ts`, `src/pages/Login.tsx`, `src/lib/AuthProvider.tsx`)
-  - Supabase Auth behind `/api/auth` with HttpOnly cookies, email verification enforcement, password reset with global session invalidation, server-side rate limits/lockouts, anti-enumeration, and **Demo Mode** (local sandbox, no server sync).
+  - Supabase Auth behind `/api/auth` with HttpOnly cookies, email verification enforcement, password reset with global session invalidation, server-side rate limits/lockouts, and anti-enumeration. Email is the only verification and recovery channel (no phone/SMS).
 - **Pro Features (Server-Enforced)** (`server/entitlements.ts`, `server/dataHandler.ts`, `server/billingHandler.ts`)
   - Free: 14-day history, 5 AI chats/day. Pro: 365-day history, 50 AI chats/day, 250 saved foods, allergen-aware meal planner, CSV analytics report.
   - Razorpay checkout/webhook/cancel logic is implemented and hardened but **disabled by default** (`PAYMENTS_ENABLED=false`).
 - **Offline-First Sync** (`src/lib/sync.ts`, `src/lib/storage.ts`)
   - Local cache in `localStorage` with validation/prototype-pollution guards; signed-in writes queue in a per-user persistent outbox (`syl_sync_outbox_v1_<userId>`), retry on reconnect, and show a pending-sync banner with manual Retry.
 - **Privacy, Export & Deletion**
-  - Settings: JSON export, re-sync local cache (signed-in) / reset demo data, permanent account deletion with fail-closed server confirmation; public marketing/legal pages and consent-controlled analytics.
+  - Settings: JSON export, re-sync local cache, permanent account deletion with fail-closed server confirmation; public marketing/legal pages and consent-controlled analytics.
 - **Accessible & Responsive**
   - Keyboard-accessible dialogs/menus, visible focus states, reduced-motion fallbacks, and responsive layouts across mobile and desktop breakpoints.
 
@@ -84,7 +84,7 @@ project/
 │   ├── config.toml           # Edge Function verify_jwt = true
 │   ├── functions/coach/      # Optional Supabase Edge Function
 │   └── migrations/           # 4 migrations (initial, align, SaaS schema, security hardening)
-├── tests/security.test.ts    # 19 unit/mocked route tests
+├── tests/security.test.ts    # 20 unit/mocked route tests
 ├── netlify.toml              # Functions, redirects + CSP/security headers
 ├── vite.config.ts            # Binds 127.0.0.1:5173; mounts API middleware in dev
 └── .env.example
@@ -101,7 +101,7 @@ npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. With no Supabase environment configured, account endpoints return `503 AUTH_NOT_CONFIGURED` — use **Try Demo Profile** for full local exploration of the dashboard, food search, scanner, label check, progress, and pricing flows.
+Open `http://127.0.0.1:5173`. With no Supabase environment configured, account endpoints return `503 AUTH_NOT_CONFIGURED`; configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` (see `AUTHENTICATION_SETUP.md`) to register, verify your email, and use the dashboard, food search, scanner, label check, progress, and pricing flows.
 
 ### Available Scripts
 

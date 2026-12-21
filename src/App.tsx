@@ -3,11 +3,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Barcode, ScanLine, LineChart, LogOut, Settings, Check,
   ShieldCheck, Trash2, Info, Sparkles, Bell, Download, RefreshCw, ChevronRight,
-  Smartphone, Leaf, CloudOff, AlertTriangle,
+  Leaf, CloudOff, AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { computeTargets } from '@/lib/nutrition';
-import { clearAllAppLocalData, clearUserLocalData, getDailyLogs, getMeals, upsertProfile } from '@/lib/storage';
+import { clearAllAppLocalData, getDailyLogs, getMeals, upsertProfile } from '@/lib/storage';
 import { flushSyncOutbox, getPendingSyncCount, syncProfileToServer } from '@/lib/sync';
 import type { ActivityLevel, DietaryPreference, Goal, Sex, TrackType } from '@/lib/types';
 import Dashboard from '@/pages/Dashboard';
@@ -119,7 +119,7 @@ export default function App() {
 
   // Surface pending offline/local-first writes and retry status.
   useEffect(() => {
-    if (!session || session.isDemo) {
+    if (!session) {
       setPendingSync(0);
       return;
     }
@@ -339,7 +339,7 @@ export default function App() {
       daily_water_goal_ml: targets.waterMl,
       updated_at: new Date().toISOString(),
     });
-    await syncProfileToServer(updatedProfile, session.isDemo);
+    await syncProfileToServer(updatedProfile);
     await refreshProfile();
     setSavingSettings(false);
     setShowSettings(false);
@@ -347,11 +347,8 @@ export default function App() {
 
   const handleResetLocalData = async () => {
     setSettingsError(null);
-    // Demo data is local-only, so clear it. Signed-in accounts re-bootstrap
-    // from the server (authoritative) instead of being dropped to onboarding.
-    if (session.isDemo) {
-      clearUserLocalData(profile.id);
-    }
+    // Re-sync from the server (authoritative) while preserving pending outbox
+    // changes; signed-in accounts are never dropped to onboarding here.
     setConfirmReset(false);
     setShowSettings(false);
     await refreshProfile();
@@ -367,16 +364,14 @@ export default function App() {
       a.click();
       URL.revokeObjectURL(url);
     };
-    if (!session.isDemo) {
-      try {
-        const res = await fetch('/api/data?resource=export', { credentials: 'same-origin' });
-        if (res.ok) {
-          download(await res.text(), 'saveyourlife-export.json');
-          return;
-        }
-      } catch {
-        // fallback to local cache
+    try {
+      const res = await fetch('/api/data?resource=export', { credentials: 'same-origin' });
+      if (res.ok) {
+        download(await res.text(), 'saveyourlife-export.json');
+        return;
       }
+    } catch {
+      // fallback to local cache
     }
     download(
       JSON.stringify({ profile, meals: getMeals(profile.id), dailyLogs: getDailyLogs(profile.id) }, null, 2),
@@ -391,29 +386,27 @@ export default function App() {
       return;
     }
     try {
-      if (!session.isDemo) {
-        const res = await fetch('/api/data?resource=delete-account', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirmText: deleteConfirmText }),
-        });
-        let data: { error?: string; authDeleted?: boolean; message?: string } = {};
-        try {
-          data = (await res.json()) as typeof data;
-        } catch {
-          data = {};
-        }
-        if (!res.ok) {
-          setSettingsError(data.error || 'Could not delete account.');
-          return;
-        }
-        if (data.authDeleted !== true) {
-          setSettingsError(
-            'Account deletion was not completed (your sign-in record still exists). No local data was cleared.',
-          );
-          return;
-        }
+      const res = await fetch('/api/data?resource=delete-account', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmText: deleteConfirmText }),
+      });
+      let data: { error?: string; authDeleted?: boolean; message?: string } = {};
+      try {
+        data = (await res.json()) as typeof data;
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        setSettingsError(data.error || 'Could not delete account.');
+        return;
+      }
+      if (data.authDeleted !== true) {
+        setSettingsError(
+          'Account deletion was not completed (your sign-in record still exists). No local data was cleared.',
+        );
+        return;
       }
     } catch {
       setSettingsError('Network error while deleting account. Nothing was confirmed deleted; please retry.');
@@ -496,13 +489,9 @@ export default function App() {
               </div>
             </div>
             <div className="mt-3 flex items-center justify-between gap-2">
-              {session.isDemo ? (
-                <Badge tone="warning">Demo sandbox</Badge>
-              ) : (
-                <Badge tone={entitlements.plan === 'pro' ? 'brand' : 'neutral'}>
-                  {entitlements.plan === 'pro' ? 'Pro plan' : 'Free plan'}
-                </Badge>
-              )}
+              <Badge tone={entitlements.plan === 'pro' ? 'brand' : 'neutral'}>
+                {entitlements.plan === 'pro' ? 'Pro plan' : 'Free plan'}
+              </Badge>
               <span className="text-[11px] text-muted">{entitlements.limits.aiCoachDailyLimit} AI chats/day</span>
             </div>
           </div>
@@ -681,11 +670,9 @@ export default function App() {
                   Account &amp; wellness settings
                 </h2>
                 <p className="mt-0.5 text-xs text-muted">
-                  {session.isDemo
-                    ? 'Portfolio demo · stored only in this browser'
-                    : session.emailVerified
-                      ? 'Verified account · synced with your private workspace'
-                      : 'Account · email verification pending'}
+                  {session.emailVerified
+                    ? 'Verified account · synced with your private workspace'
+                    : 'Account · email verification pending'}
                 </p>
               </div>
             </div>
@@ -860,15 +847,8 @@ export default function App() {
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-muted">Account status</p>
                   <p className="mt-0.5 text-xs font-bold text-ink">
-                    {session.isDemo ? 'Portfolio demo' : session.emailVerified ? 'Email verified' : 'Unverified'}
+                    {session.emailVerified ? 'Email verified' : 'Unverified'}
                   </p>
-                </div>
-              </div>
-              <div className="flex items-start gap-3 rounded-2xl border border-line bg-surface2 px-3.5 py-3">
-                <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-warn-text" />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted">Phone verification</p>
-                  <p className="mt-0.5 text-xs font-bold text-warn-text">Unavailable (no SMS)</p>
                 </div>
               </div>
               <div className="flex items-start gap-3 rounded-2xl border border-line bg-surface2 px-3.5 py-3">
@@ -942,20 +922,18 @@ export default function App() {
                   onClick={() => setConfirmReset(true)}
                   leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
                 >
-                  {session.isDemo ? 'Reset demo data' : 'Re-sync local cache'}
+                  Re-sync local cache
                 </Button>
               ) : (
                 <span className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-danger-line bg-danger-soft px-2 py-1">
-                  <span className="px-1 text-[11px] font-semibold text-danger-text">
-                    {session.isDemo ? 'Reset demo data?' : 'Re-sync local cache?'}
-                  </span>
+                  <span className="px-1 text-[11px] font-semibold text-danger-text">Re-sync local cache?</span>
                   <Button
                     type="button"
                     variant="danger"
                     size="sm"
                     onClick={() => void handleResetLocalData()}
                   >
-                    {session.isDemo ? 'Confirm reset' : 'Confirm re-sync'}
+                    Confirm re-sync
                   </Button>
                   <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmReset(false)}>
                     Cancel
@@ -964,69 +942,65 @@ export default function App() {
               )}
             </div>
             <p className="text-[11px] leading-relaxed text-muted">
-              {session.isDemo
-                ? 'Demo data lives only in this browser and can be reset at any time.'
-                : 'Re-syncing refreshes your local cache from your server workspace, which stays authoritative.'}
+              Re-syncing refreshes your local cache from your server workspace, which stays authoritative.
             </p>
           </section>
 
-          {!session.isDemo && (
-            <section className="rounded-2xl border border-danger-line bg-danger-soft/60 p-4">
-              {!showDeleteAccount ? (
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="flex items-center gap-1.5 text-xs font-bold text-danger-text">
-                      <AlertTriangle className="h-3.5 w-3.5" /> Delete account &amp; cloud data
-                    </p>
-                    <p className="mt-1 text-[11px] leading-relaxed text-ink2">
-                      Permanently removes your account and cascaded wellness records. This cannot be undone.
-                    </p>
-                  </div>
+          <section className="rounded-2xl border border-danger-line bg-danger-soft/60 p-4">
+            {!showDeleteAccount ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-danger-text">
+                    <AlertTriangle className="h-3.5 w-3.5" /> Delete account &amp; cloud data
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-ink2">
+                    Permanently removes your account and cascaded wellness records. This cannot be undone.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="dangerSoft"
+                  size="sm"
+                  onClick={() => setShowDeleteAccount(true)}
+                  leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+                >
+                  Delete account…
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-xs font-bold text-danger-text">
+                  Type DELETE MY ACCOUNT to confirm permanent deletion:
+                </p>
+                <input
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE MY ACCOUNT"
+                  aria-label="Type DELETE MY ACCOUNT to confirm"
+                  className="field border-danger-line bg-surface"
+                />
+                <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
-                    variant="dangerSoft"
+                    variant="danger"
                     size="sm"
-                    onClick={() => setShowDeleteAccount(true)}
+                    onClick={() => void handleDeleteAccount()}
                     leftIcon={<Trash2 className="h-3.5 w-3.5" />}
                   >
-                    Delete account…
+                    Delete account
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowDeleteAccount(false)}
+                  >
+                    Cancel
                   </Button>
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  <p className="text-xs font-bold text-danger-text">
-                    Type DELETE MY ACCOUNT to confirm permanent deletion:
-                  </p>
-                  <input
-                    value={deleteConfirmText}
-                    onChange={(e) => setDeleteConfirmText(e.target.value)}
-                    placeholder="DELETE MY ACCOUNT"
-                    aria-label="Type DELETE MY ACCOUNT to confirm"
-                    className="field border-danger-line bg-surface"
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      onClick={() => void handleDeleteAccount()}
-                      leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-                    >
-                      Delete account
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setShowDeleteAccount(false)}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </section>
-          )}
+              </div>
+            )}
+          </section>
         </form>
       </Modal>
 

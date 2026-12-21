@@ -16,7 +16,6 @@ export type DietaryPreference =
 export interface Profile {
   id: string;
   email: string;
-  phone: string | null;
   full_name: string | null;
   track_type: TrackType;
   goal: Goal;

@@ -1,6 +1,6 @@
 # SaveYourLife — Terms of Service (Draft — Requires Legal Review Before Commercial Launch)
 
-**Last Updated:** 2026-12-19
+**Last Updated:** 2026-12-21
 **Platform:** SaveYourLife ("Your Everyday Wellness Companion")
 
 ---
@@ -12,7 +12,7 @@ SaveYourLife is an informational nutrition, habit, and wellness tracking web app
 - You must provide an accurate email address and verify it before accessing cloud account features.
 - You are responsible for maintaining the confidentiality of your password and device.
 - Automated scraping, credential stuffing, bypassing rate limits, or tampering with subscription/entitlement APIs is prohibited and may result in rate limiting or account termination.
-- Phone verification is currently unavailable; phone numbers are accepted for format validation only.
+- Phone/SMS verification is not offered, and phone numbers are not collected. Email is the only verification and account-recovery channel.
 
 ## 3. Free & Pro Subscriptions (Payments Disabled Until Activated)
 - **Free Tier (`₹0`):** core daily tracking, food search, barcode/OCR scanning, 14-day progress history, JSON data export, and limited daily AI Coach usage.

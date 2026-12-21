@@ -12,7 +12,6 @@ import {
   KeyRound,
   Lock,
   Mail,
-  Phone,
   Salad,
   ShieldCheck,
   Sparkles,
@@ -20,13 +19,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import PrivacyModal from '@/components/PrivacyModal';
-import { Alert, Badge, BrandMark, Button, Field, Segmented } from '@/components/ui';
+import { Alert, BrandMark, Button, Field, Segmented } from '@/components/ui';
 
 type Mode = 'login' | 'register' | 'verify' | 'forgot';
 type ForgotStep = 'request' | 'reset';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const E164_RE = /^\+[1-9]\d{7,14}$/;
 
 const BRAND_POINTS = [
   {
@@ -42,7 +40,7 @@ const BRAND_POINTS = [
   {
     icon: ShieldCheck,
     title: 'Verified auth & local-first logs',
-    text: 'Server-managed email verification, HttpOnly sessions, rate-limited password recovery, and local-first health tracking when configured.',
+    text: 'Server-managed email verification, HttpOnly sessions, rate-limited password recovery, and local-first health tracking.',
   },
 ];
 
@@ -55,10 +53,9 @@ export default function Login({
   initialMode?: 'login' | 'register';
   onBackHome?: () => void;
 }) {
-  const { refreshSession, enterDemoMode, authConfigured } = useAuth();
+  const { refreshSession, authConfigured } = useAuth();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmRegPassword, setConfirmRegPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -183,11 +180,6 @@ export default function Login({
     }
 
     if (mode === 'register') {
-      const cleanPhone = phone.replace(/[\s().-]/g, '').trim();
-      if (cleanPhone && !E164_RE.test(cleanPhone)) {
-        setError('Phone number must include country code in E.164 format (e.g. +919876543210).');
-        return;
-      }
       if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
         setError('Password must be at least 8 characters and include a letter and a number.');
         return;
@@ -203,7 +195,7 @@ export default function Login({
       const action = mode === 'register' ? 'register' : 'login';
       const payload =
         mode === 'register'
-          ? { fullName: fullName.trim(), email: cleanEmail, phone: phone.trim() || undefined, password }
+          ? { fullName: fullName.trim(), email: cleanEmail, password }
           : { email: cleanEmail, password };
 
       const res = await fetch(`/api/auth?action=${action}`, {
@@ -311,11 +303,6 @@ export default function Login({
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleDemoLogin = () => {
-    enterDemoMode();
-    onDone();
   };
 
   const handleSendResetEmail = async (e?: React.FormEvent) => {
@@ -512,8 +499,8 @@ export default function Login({
                 <Alert tone="warning" title="Live auth awaits Supabase configuration" className="mb-5">
                   Configure <code className="code-chip">SUPABASE_URL</code> and{' '}
                   <code className="code-chip">SUPABASE_ANON_KEY</code> (see{' '}
-                  <code className="code-chip">AUTHENTICATION_SETUP.md</code>), or choose{' '}
-                  <strong className="font-semibold">Try Demo Profile</strong> below.
+                  <code className="code-chip">AUTHENTICATION_SETUP.md</code>) to enable account sign-in and
+                  registration.
                 </Alert>
               )}
 
@@ -598,34 +585,6 @@ export default function Login({
                         />
                       </div>
                     </Field>
-
-                    {mode === 'register' && (
-                      <Field
-                        label={
-                          <span className="flex flex-wrap items-center justify-between gap-2">
-                            <span>Phone number (optional)</span>
-                            <Badge tone="warning">SMS verification unavailable</Badge>
-                          </span>
-                        }
-                        hint="Validated for country-code format only (E.164, e.g. +919876543210). SMS OTP verification is disabled because no SMS provider is configured."
-                      >
-                        <div className="relative">
-                          <Phone
-                            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
-                            aria-hidden="true"
-                          />
-                          <input
-                            id="auth-phone"
-                            type="tel"
-                            autoComplete="tel"
-                            value={phone}
-                            onChange={(e) => setPhone(e.target.value)}
-                            placeholder="+919876543210"
-                            className={iconInputCls}
-                          />
-                        </div>
-                      </Field>
-                    )}
 
                     <div>
                       <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -739,35 +698,6 @@ export default function Login({
                       rightIcon={!busy ? <ArrowRight className="h-4 w-4" aria-hidden="true" /> : undefined}
                     >
                       {mode === 'login' ? 'Sign in' : 'Create account'}
-                    </Button>
-
-                    <div className="relative py-1.5">
-                      <div className="absolute inset-0 flex items-center" aria-hidden="true">
-                        <div className="w-full border-t border-line" />
-                      </div>
-                      <div className="relative flex justify-center">
-                        <span className="bg-surface px-3 text-xs font-medium text-muted">
-                          or explore the portfolio demo
-                        </span>
-                      </div>
-                    </div>
-
-                    <Button
-                      type="button"
-                      variant="brandSoft"
-                      size="lg"
-                      fullWidth
-                      disabled={busy}
-                      onClick={handleDemoLogin}
-                      leftIcon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                      className="!h-auto !justify-start !whitespace-normal py-3 text-left"
-                    >
-                      <span className="flex min-w-0 flex-col items-start gap-1">
-                        <span className="text-sm font-bold">Try Demo Profile</span>
-                        <span className="text-xs font-medium leading-snug opacity-80">
-                          7 days pre-loaded · local browser sandbox, no account needed
-                        </span>
-                      </span>
                     </Button>
                   </motion.form>
                 )}
@@ -929,16 +859,6 @@ export default function Login({
 
                     {forgotStep === 'request' && (
                       <form onSubmit={handleSendResetEmail} className="space-y-4">
-                        <div className="flex flex-col gap-1.5 rounded-2xl border border-line bg-surface2 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
-                          <span className="flex items-center gap-2 text-xs font-medium text-ink2">
-                            <Phone className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
-                            SMS OTP reset
-                          </span>
-                          <Badge tone="warning" className="self-start sm:self-auto">
-                            Unavailable · no SMS provider
-                          </Badge>
-                        </div>
-
                         <Field label="Registered email address">
                           <div className="relative">
                             <Mail
@@ -1108,7 +1028,7 @@ export default function Login({
         </main>
 
         <footer className="flex flex-col items-center justify-between gap-2 px-4 pb-6 text-center text-xs text-muted sm:flex-row sm:px-8 sm:text-left">
-          <span>Portfolio / Demo App · Not medical advice</span>
+          <span>Informational wellness tracking · Not medical advice</span>
           <button
             type="button"
             onClick={() => setShowPrivacy(true)}

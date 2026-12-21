@@ -24,7 +24,6 @@ import {
   buildSafeRedirectUrl,
   sanitizeFullName,
   validateEmail,
-  validateOptionalPhone,
   validateOtpCode,
   validatePasswordPolicy,
 } from './validation.ts';
@@ -34,8 +33,6 @@ export interface PublicAuthUser {
   email: string;
   emailVerified: boolean;
   fullName: string | null;
-  phone: string | null;
-  phoneVerified: false;
 }
 
 export interface AuthDeps {
@@ -57,8 +54,6 @@ function toPublicUser(user: SupabaseUser): PublicAuthUser {
     email: user.email || '',
     emailVerified: isEmailConfirmed(user),
     fullName: user.user_metadata?.full_name || null,
-    phone: user.user_metadata?.phone || user.phone || null,
-    phoneVerified: false, // SMS OTP provider is not configured; never claim phone is verified.
   };
 }
 
@@ -127,8 +122,6 @@ export async function handleAuthRequest(
   if (req.method === 'GET' && action === 'status') {
     return jsonResponse(200, {
       configured: Boolean(config),
-      phoneVerificationAvailable: false,
-      smsProvider: null,
       features: {
         emailVerification: true,
         passwordReset: true,
@@ -236,8 +229,6 @@ export async function handleAuthRequest(
 
     const emailCheck = validateEmail(body.email);
     if (!emailCheck.ok) return jsonResponse(400, { error: emailCheck.error });
-    const phoneCheck = validateOptionalPhone(body.phone);
-    if (!phoneCheck.ok) return jsonResponse(400, { error: phoneCheck.error });
     const pwCheck = validatePasswordPolicy(body.password);
     if (!pwCheck.ok) return jsonResponse(400, { error: pwCheck.error });
 
@@ -257,7 +248,7 @@ export async function handleAuthRequest(
 
     if (!config) {
       return jsonResponse(503, {
-        error: 'Live registration requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md or use Try Demo Profile.',
+        error: 'Registration requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md.',
         code: 'AUTH_NOT_CONFIGURED',
       });
     }
@@ -274,7 +265,6 @@ export async function handleAuthRequest(
           password: pwCheck.value,
           data: {
             full_name: fullName,
-            phone: phoneCheck.value,
           },
           ...(redirectTo ? { gotrue_meta_security: {}, redirect_to: redirectTo } : {}),
         },
@@ -300,8 +290,6 @@ export async function handleAuthRequest(
           ok: true,
           verificationRequired: true,
           email: emailCheck.value,
-          phoneProvided: Boolean(phoneCheck.value),
-          phoneVerified: false,
           message:
             'If this email is eligible, a verification link or code has been sent. Please verify your email before signing in.',
         });
@@ -317,8 +305,6 @@ export async function handleAuthRequest(
       ok: true,
       verificationRequired: true,
       email: emailCheck.value,
-      phoneProvided: Boolean(phoneCheck.value),
-      phoneVerified: false,
       message:
         'If this email is eligible, a verification link or code has been sent. Please verify your email before signing in.',
     });
@@ -352,7 +338,7 @@ export async function handleAuthRequest(
 
     if (!config) {
       return jsonResponse(503, {
-        error: 'Live sign-in requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md or use Try Demo Profile.',
+        error: 'Sign-in requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md.',
         code: 'AUTH_NOT_CONFIGURED',
       });
     }

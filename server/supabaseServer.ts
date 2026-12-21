@@ -3,12 +3,10 @@
 export interface SupabaseUser {
   id: string;
   email?: string;
-  phone?: string;
   email_confirmed_at?: string | null;
   confirmed_at?: string | null;
   user_metadata?: {
     full_name?: string;
-    phone?: string;
   };
   identities?: unknown[];
 }

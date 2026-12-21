@@ -31,7 +31,6 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { useAuth } from '@/lib/auth';
 import GalaxyBackdrop from '@/components/GalaxyBackdrop';
 import type { PricingConfig } from '@/lib/types';
 import {
@@ -192,7 +191,7 @@ const FAQ_ITEMS: { q: string; a: string }[] = [
   },
   {
     q: 'How is my data stored and protected?',
-    a: 'When configured, registered accounts authenticate through Supabase Auth with HttpOnly cookies and Row Level Security in PostgreSQL, alongside a local browser cache for responsiveness. Demo mode stays in local browser storage. You can export your data or delete your account from Settings.',
+    a: 'Registered accounts authenticate through Supabase Auth with HttpOnly cookies and Row Level Security in PostgreSQL, alongside a local browser cache for responsiveness. You can export your data or delete your account from Settings.',
   },
   {
     q: 'What happens if a food has missing nutrients?',
@@ -230,8 +229,8 @@ const PRICING_FAQS: { q: string; a: string }[] = [
     a: 'Pro will renew automatically at the selected cycle until cancelled. You will be able to cancel auto-renewal inside Settings and keep Pro access through the end of the paid period. Refund and recurring-payment terms require legal review before commercial launch.',
   },
   {
-    q: 'Can I try the app without paying or creating an account?',
-    a: 'Yes. The live demo loads a local sandbox profile with illustrative food and activity history. Everything stays in your browser and you can reset it from Settings.',
+    q: 'Can I use SaveYourLife without paying?',
+    a: 'Yes. The Free plan is ₹0 forever and includes daily calorie and macro tracking, food search, barcode and label OCR scanning, water, weight, sleep and step tracking, 14-day progress history, and 5 AI coach chats per day. No card is required to create an account.',
   },
 ];
 
@@ -495,11 +494,9 @@ function DashboardPreview() {
 function LandingPage({
   onNavigate,
   onOpenAuth,
-  onDemo,
 }: {
   onNavigate: (r: PublicRoute) => void;
   onOpenAuth: (mode?: 'login' | 'register') => void;
-  onDemo: () => void;
 }) {
   const iconTone = (index: number) =>
     index % 2 === 1
@@ -534,16 +531,6 @@ function LandingPage({
                 rightIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
               >
                 Create free account
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="lg"
-                className="border-primary-soft2 bg-surface/80 backdrop-blur-sm hover:border-[#fb7185]/60"
-                onClick={onDemo}
-                leftIcon={<Sparkles className="h-4 w-4 text-[#fb7185]" aria-hidden="true" />}
-              >
-                Explore live demo
               </Button>
             </div>
 
@@ -853,10 +840,9 @@ function LandingPage({
                 type="button"
                 variant="onForestGhost"
                 size="lg"
-                onClick={onDemo}
-                leftIcon={<Sparkles className="h-4 w-4" aria-hidden="true" />}
+                onClick={() => onOpenAuth('login')}
               >
-                Try live demo
+                Sign in
               </Button>
             </div>
           </div>
@@ -870,7 +856,7 @@ function LandingPage({
 /*  Features page                                                             */
 /* -------------------------------------------------------------------------- */
 
-function FeaturesPage({ onOpenAuth, onDemo }: { onOpenAuth: (mode?: 'login' | 'register') => void; onDemo: () => void }) {
+function FeaturesPage({ onOpenAuth }: { onOpenAuth: (mode?: 'login' | 'register') => void }) {
   return (
     <div className="mx-auto max-w-6xl space-y-14 px-4 py-12 sm:px-6 sm:py-16">
       <div className="max-w-2xl">
@@ -890,9 +876,6 @@ function FeaturesPage({ onOpenAuth, onDemo }: { onOpenAuth: (mode?: 'login' | 'r
             rightIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
           >
             Create free account
-          </Button>
-          <Button type="button" variant="secondary" onClick={onDemo} leftIcon={<Sparkles className="h-4 w-4 text-primary-text" aria-hidden="true" />}>
-            Explore live demo
           </Button>
         </div>
       </div>
@@ -961,15 +944,12 @@ function FeaturesPage({ onOpenAuth, onDemo }: { onOpenAuth: (mode?: 'login' | 'r
         <div className="max-w-2xl">
           <h2 className="font-display text-xl font-extrabold tracking-tight text-ink">Ready to see it with your own numbers?</h2>
           <p className="mt-1.5 text-sm leading-relaxed text-muted">
-            Create a free account in under a minute, or open the live demo first and explore at your own pace.
+            Create a free account in under a minute and start tracking at your own pace.
           </p>
         </div>
         <div className="flex flex-wrap gap-2.5">
           <Button type="button" onClick={() => onOpenAuth('register')} rightIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}>
             Get started free
-          </Button>
-          <Button type="button" variant="secondary" onClick={onDemo}>
-            Open demo
           </Button>
         </div>
       </Card>
@@ -1006,13 +986,11 @@ function PricingPage({
   setBillingCycle,
   billingCfg,
   onOpenAuth,
-  onDemo,
 }: {
   billingCycle: BillingCycle;
   setBillingCycle: (cycle: BillingCycle) => void;
   billingCfg: PricingConfig | null;
   onOpenAuth: (mode?: 'login' | 'register') => void;
-  onDemo: () => void;
 }) {
   const monthly = billingCfg?.monthlyPriceInr ?? 29;
   const annual = billingCfg?.annualPriceInr ?? 199;
@@ -1248,15 +1226,13 @@ function PricingPage({
 
       <Card className="mx-auto flex max-w-4xl flex-col items-start justify-between gap-5 p-6 sm:flex-row sm:items-center sm:p-7">
         <div>
-          <h2 className="font-display text-lg font-extrabold tracking-tight text-ink">Not sure yet? Try the demo first.</h2>
+          <h2 className="font-display text-lg font-extrabold tracking-tight text-ink">Start free — no card required.</h2>
           <p className="mt-1 text-sm leading-relaxed text-muted">
-            Explore the dashboard, food logging, and label check with local sample data. No account needed.
+            Create an account to log meals, scan labels, and track your progress. Pro is optional and only becomes
+            available when checkout is activated.
           </p>
         </div>
         <div className="flex flex-wrap gap-2.5">
-          <Button type="button" variant="secondary" onClick={onDemo} leftIcon={<Sparkles className="h-4 w-4 text-primary-text" aria-hidden="true" />}>
-            Try live demo
-          </Button>
           <Button type="button" onClick={() => onOpenAuth('register')} rightIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}>
             Create free account
           </Button>
@@ -1454,7 +1430,7 @@ function ContactPage({ onNavigate }: { onNavigate: (r: PublicRoute) => void }) {
               </li>
               <li className="flex items-start gap-2">
                 <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary-text" aria-hidden="true" /> Re-sync your local
-                cache or reset demo data.
+                cache from the server.
               </li>
               <li className="flex items-start gap-2">
                 <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary-text" aria-hidden="true" /> Permanently delete a
@@ -1490,18 +1466,17 @@ function PrivacyPage() {
     <LegalPage
       icon={FileText}
       title="Privacy Policy"
-      description="How SaveYourLife handles your information, in plain language. This portfolio project is designed around local-first storage, minimal data collection, and self-serve controls."
+      description="How SaveYourLife handles your information, in plain language. The app is designed around local-first caching, minimal data collection, and self-serve controls."
     >
-      <Alert tone="warning" title="Portfolio demo & non-medical notice">
-        SaveYourLife is an educational portfolio and showcase project, not a medical service or clinical device.
+      <Alert tone="warning" title="Non-medical notice">
+        SaveYourLife is an informational wellness and nutrition tracking app, not a medical service or clinical device.
         Calorie, macro, BMI, and workout suggestions are informational estimates only.
       </Alert>
 
       <LegalSection heading="1. What we collect and why">
         <p>
-          <strong className="font-semibold text-ink">Account details:</strong> email address, optional full name, and an
-          optional phone number in E.164 format. These are used for authentication, account recovery, and identifying
-          your workspace.
+          <strong className="font-semibold text-ink">Account details:</strong> email address and optional full name.
+          These are used for authentication, account recovery, and identifying your private workspace.
         </p>
         <p>
           <strong className="font-semibold text-ink">Wellness profile and logs:</strong> body metrics and goals you
@@ -1520,14 +1495,12 @@ function PrivacyPage() {
         <p>
           For registered accounts, authentication and session cookies are managed server-side via Supabase Auth with{' '}
           <code className="code-chip">HttpOnly</code> cookies, and synced wellness records are stored in Supabase
-          PostgreSQL protected by Row Level Security (RLS). Phone verification and SMS one-time codes are unavailable
-          because no SMS provider is configured.
+          PostgreSQL protected by Row Level Security (RLS).
         </p>
         <p>
           Your browser keeps a local cache in <code className="code-chip">localStorage</code> for responsiveness. Local
           browser storage is <strong className="font-semibold text-ink">not encrypted</strong> and can be accessed by
           scripts running in the same browser origin. Avoid storing sensitive medical records here on shared devices.
-          Demo mode stays entirely in local browser storage.
         </p>
         <p>
           Signed-in changes made while offline are queued in a per-account <code className="code-chip">localStorage</code>{' '}
@@ -1565,16 +1538,16 @@ function PrivacyPage() {
         </ul>
         <p>
           Server-side analytics, when enabled, store only allowlisted, low-cardinality metadata with a hashed user
-          identifier — never plain email or phone numbers — and only administrators can read them.
+          identifier — never plain email addresses — and only administrators can read them.
         </p>
       </LegalSection>
 
       <LegalSection heading="4. Your controls and rights">
         <p>
-          Inside Settings you can export your complete records as JSON, re-sync a signed-in local cache from the server
-          (or reset demo data), and permanently delete your registered account. Account deletion removes cloud records
-          and cascades to associated data only when server-side deletion is configured; if it is unavailable, the
-          request is refused with no data deleted.
+          Inside Settings you can export your complete records as JSON, re-sync a signed-in local cache from the server,
+          and permanently delete your registered account. Account deletion removes cloud records and cascades to
+          associated data only when server-side deletion is configured; if it is unavailable, the request is refused
+          with no data deleted.
         </p>
         <p>
           You can turn AI meal-context sharing, daily reminders, and browser notifications on or off at any time. You
@@ -1613,8 +1586,8 @@ function TermsPage() {
         <p>
           When server-side authentication is configured, you must register with an email address you control and verify
           it before signing in. Keep your credentials confidential, use one account per person, and notify the project
-          through the support channel if you suspect unauthorized access. Demo mode is a local browser sandbox and must
-          not be used to store real sensitive medical records.
+          through the support channel if you suspect unauthorized access. Local browser cache storage is not encrypted
+          and must not be used to store sensitive medical records on shared devices.
         </p>
       </LegalSection>
 
@@ -1721,7 +1694,6 @@ export default function PublicPages({
   onNavigate: (r: PublicRoute) => void;
   onOpenAuth: (initialMode?: 'login' | 'register') => void;
 }) {
-  const { enterDemoMode } = useAuth();
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [billingCfg, setBillingCfg] = useState<PricingConfig | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -1753,10 +1725,6 @@ export default function PublicPages({
       active = false;
     };
   }, [route]);
-
-  const handleDemo = () => {
-    enterDemoMode();
-  };
 
   const go = (target: PublicRoute) => {
     setMobileNavOpen(false);
@@ -1912,15 +1880,14 @@ export default function PublicPages({
       </header>
 
       <main id="main-content" className="flex-1">
-        {route === 'home' && <LandingPage onNavigate={go} onOpenAuth={onOpenAuth} onDemo={handleDemo} />}
-        {route === 'features' && <FeaturesPage onOpenAuth={onOpenAuth} onDemo={handleDemo} />}
+        {route === 'home' && <LandingPage onNavigate={go} onOpenAuth={onOpenAuth} />}
+        {route === 'features' && <FeaturesPage onOpenAuth={onOpenAuth} />}
         {route === 'pricing' && (
           <PricingPage
             billingCycle={billingCycle}
             setBillingCycle={setBillingCycle}
             billingCfg={billingCfg}
             onOpenAuth={onOpenAuth}
-            onDemo={handleDemo}
           />
         )}
         {route === 'about' && <AboutPage onOpenAuth={onOpenAuth} />}
@@ -1951,9 +1918,6 @@ export default function PublicPages({
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button type="button" size="sm" onClick={() => onOpenAuth('register')}>
                   Create free account
-                </Button>
-                <Button type="button" size="sm" variant="secondary" onClick={handleDemo}>
-                  Live demo
                 </Button>
               </div>
             </div>

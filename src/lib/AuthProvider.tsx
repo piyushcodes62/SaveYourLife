@@ -1,12 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import {
-  activateDemoPortfolioSession,
-  clearDemoPortfolioSession,
-  getDemoPortfolioSession,
-  getProfile,
-  purgeLegacyUnsafeStorage,
-  type AppSession,
-} from './storage';
+import { getProfile, purgeLegacyUnsafeStorage, type AppSession } from './storage';
 import { bootstrapUserData, flushSyncOutbox, getPendingSyncCount, setActiveSyncUser } from './sync';
 import type { EntitlementsState, Profile } from './types';
 import { AuthContext, DEFAULT_FREE_ENTITLEMENTS } from './authContext';
@@ -19,8 +12,6 @@ interface SessionApiPayload {
     email: string;
     emailVerified: boolean;
     fullName: string | null;
-    phone: string | null;
-    phoneVerified: false;
   } | null;
 }
 
@@ -61,15 +52,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const data = (await res.json()) as SessionApiPayload;
         setAuthConfigured(Boolean(data.configured));
         if (data.authenticated && data.user && data.user.emailVerified) {
-          clearDemoPortfolioSession();
           const serverSession: AppSession = {
             userId: data.user.id,
             email: data.user.email,
-            phone: data.user.phone,
             fullName: data.user.fullName,
             emailVerified: data.user.emailVerified,
-            phoneVerified: false,
-            isDemo: false,
           };
           setSession(serverSession);
           setActiveSyncUser(serverSession.userId);
@@ -87,21 +74,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
     } catch {
-      // Backend auth endpoint unavailable; fall through to check explicit demo mode
+      // Backend auth endpoint unavailable; fall through to signed-out state.
     }
 
-    const demo = getDemoPortfolioSession();
-    if (demo) {
-      setActiveSyncUser(null);
-      setSession(demo);
-      setProfile(getProfile(demo.userId));
-      setEntitlements(DEFAULT_FREE_ENTITLEMENTS);
-    } else {
-      setActiveSyncUser(null);
-      setSession(null);
-      setProfile(null);
-      setEntitlements(DEFAULT_FREE_ENTITLEMENTS);
-    }
+    setActiveSyncUser(null);
+    setSession(null);
+    setProfile(null);
+    setEntitlements(DEFAULT_FREE_ENTITLEMENTS);
   }, []);
 
   useEffect(() => {
@@ -116,10 +95,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await syncSession();
       return;
     }
-    if (session.isDemo) {
-      setProfile(getProfile(session.userId));
-      return;
-    }
     await flushSyncOutbox(session.userId);
     const pending = getPendingSyncCount(session.userId);
     const boot = await bootstrapUserData(session.userId, { preserveLocal: pending > 0 });
@@ -131,31 +106,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
   }, [session, syncSession]);
 
-  const enterDemoMode = useCallback(() => {
-    setActiveSyncUser(null);
-    const demo = activateDemoPortfolioSession();
-    setSession(demo);
-    setProfile(getProfile(demo.userId));
-    setEntitlements(DEFAULT_FREE_ENTITLEMENTS);
-  }, []);
-
   const signOut = useCallback(async () => {
-    if (session && !session.isDemo) {
-      try {
-        await fetch('/api/auth?action=logout', {
-          method: 'POST',
-          credentials: 'same-origin',
-        });
-      } catch {
-        // Best-effort server logout
-      }
+    try {
+      await fetch('/api/auth?action=logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+    } catch {
+      // Best-effort server logout
     }
     setActiveSyncUser(null);
-    clearDemoPortfolioSession();
     setSession(null);
     setProfile(null);
     setEntitlements(DEFAULT_FREE_ENTITLEMENTS);
-  }, [session]);
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -169,7 +133,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         refreshSession: syncSession,
         refreshProfile,
         refreshEntitlements,
-        enterDemoMode,
         signOut,
       }}
     >

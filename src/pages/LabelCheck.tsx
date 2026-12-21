@@ -117,7 +117,7 @@ function generateSampleLabelImage(): string {
 }
 
 export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
-  const { session, userId, profile } = useAuth();
+  const { userId, profile } = useAuth();
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -319,7 +319,7 @@ export default function LabelCheck({ onLogged }: { onLogged?: () => void }) {
       additives_count: 0,
       safety_notes: checkedProduct.safetyNotes,
     });
-    void syncAddMealToServer(created, Boolean(session?.isDemo));
+    void syncAddMealToServer(created);
     setLoggedDone(true);
     if (onLogged) setTimeout(onLogged, 900);
   };

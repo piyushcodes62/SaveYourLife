@@ -78,7 +78,7 @@ export default function Scanner({
   onNavigate?: (tab: string) => void;
   onOpenPricing?: () => void;
 }) {
-  const { session, userId, profile } = useAuth();
+  const { userId, profile } = useAuth();
   const [tab, setTab] = useState<Tab>('search');
   const [category, setCategory] = useState<FoodCategory | 'all'>('all');
   const [barcode, setBarcode] = useState('');
@@ -390,8 +390,8 @@ export default function Scanner({
       additives: product.additives,
       safety_notes: product.safetyNotes,
     });
-    void syncAddMealToServer(created, Boolean(session?.isDemo));
-    if (isFirstMeal && !session?.isDemo) trackLifecycleEvent('first_meal_logged');
+    void syncAddMealToServer(created);
+    if (isFirstMeal) trackLifecycleEvent('first_meal_logged');
     setSaved(true);
     setSelected(null);
     setServingInput('');
@@ -401,10 +401,6 @@ export default function Scanner({
 
   const handleSaveFavoriteFood = async (product: FoodProduct) => {
     setSavedFoodNotice(null);
-    if (session?.isDemo) {
-      setSavedFoodNotice('Saved foods library requires a verified account with Pro.');
-      return;
-    }
     try {
       const res = await fetch('/api/data?resource=saved-foods', {
         method: 'POST',

@@ -216,7 +216,7 @@ export async function handleCoachRequest(
     );
   }
 
-  // Server-enforced daily AI quota (Free = 5/day, Pro = 50/day, Unauth/Demo = 3/day per IP)
+  // Server-enforced daily AI quota (Free = 5/day, Pro = 50/day, unauthenticated = 3/day per IP)
   const todayUtc = new Date().toISOString().slice(0, 10);
   let usedCount = 0;
   if (userId) {
@@ -235,12 +235,12 @@ export async function handleCoachRequest(
       });
     }
   } else {
-    const demoCheck = await store.incrementWindow(`coach:demo:${req.ip}:${todayUtc}`, 86400, dailyLimit);
-    usedCount = dailyLimit - demoCheck.remaining;
-    if (!demoCheck.allowed) {
+    const anonCheck = await store.incrementWindow(`coach:anon:${req.ip}:${todayUtc}`, 86400, dailyLimit);
+    usedCount = dailyLimit - anonCheck.remaining;
+    if (!anonCheck.allowed) {
       return jsonResponse(429, {
-        error: 'Demo AI Coach daily preview limit reached. Sign in for your personal quota.',
-        code: 'DEMO_QUOTA_REACHED',
+        error: 'AI Coach preview limit reached. Sign in for your personal quota.',
+        code: 'PREVIEW_QUOTA_REACHED',
         plan: 'free',
         quota: { used: dailyLimit, limit: dailyLimit, remaining: 0 },
       });

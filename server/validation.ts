@@ -3,7 +3,6 @@
 const EMAIL_RE =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
-const E164_PHONE_RE = /^\+[1-9]\d{7,14}$/;
 const OTP_RE = /^\d{6}$/;
 
 const BLOCKED_PASSWORDS = new Set([
@@ -63,27 +62,6 @@ export function validateEmail(raw: unknown): ValidationResult<string> {
     return { ok: false, error: 'Enter a valid email domain.' };
   }
   return { ok: true, value: email };
-}
-
-export function normalizePhoneE164(raw: string): string {
-  return raw.replace(/[\s().-]/g, '').trim();
-}
-
-export function validateOptionalPhone(raw: unknown): ValidationResult<string | null> {
-  if (raw == null || (typeof raw === 'string' && raw.trim() === '')) {
-    return { ok: true, value: null };
-  }
-  if (typeof raw !== 'string') {
-    return { ok: false, error: 'Enter a valid phone number with country code (e.g. +919876543210).' };
-  }
-  const normalized = normalizePhoneE164(raw);
-  if (!E164_PHONE_RE.test(normalized)) {
-    return {
-      ok: false,
-      error: 'Phone number must include a country code in E.164 format (e.g. +919876543210 or +14155552671).',
-    };
-  }
-  return { ok: true, value: normalized };
 }
 
 export function validatePasswordPolicy(raw: unknown): ValidationResult<string> {

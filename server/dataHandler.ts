@@ -252,7 +252,6 @@ export async function handleDataRequest(
     const payload = {
       id: user.id,
       email: user.email || '',
-      phone: typeof body.phone === 'string' ? stripControlChars(body.phone).trim().slice(0, 24) || null : null,
       full_name: typeof body.full_name === 'string' ? stripControlChars(body.full_name).trim().slice(0, 80) || null : null,
       track_type: body.track_type === 'gym' ? 'gym' : 'no_gym',
       goal: body.goal === 'lose' || body.goal === 'gain' ? body.goal : 'maintain',

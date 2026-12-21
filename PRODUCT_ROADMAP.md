@@ -13,7 +13,7 @@
 ### A. Completed & Locally Tested (unit/mocked tests + typecheck/lint/build)
 - **Nutrition engine** (`src/lib/nutrition.ts`): Mifflin-St Jeor BMR, PAL TDEE, goal adjustments with calorie floors, ISSN/AMDR protein, fat/carbs, IOM fiber, WHO sugar/sodium limits, EFSA hydration, BMI/healthy weight range. Covered by tests.
 - **Product features built and bundled**: Dashboard with macro/water/steps/sleep/weight tracking, offline Indian/global food database, Open Food Facts search, barcode scanner (`@zxing/library`), on-device OCR label check (`tesseract.js`), product guidance cards, progress charts, JSON export, public marketing/legal pages.
-- **Input validation & nutrition bounds** (`server/validation.ts`, `src/lib/storage.ts`): strict email, E.164 phone, password policy, prototype-pollution-safe storage sanitization, corrupt data recovery, scoped reset, UUID meal IDs. Covered by tests.
+- **Input validation & nutrition bounds** (`server/validation.ts`, `src/lib/storage.ts`): strict email and password policy, prototype-pollution-safe storage sanitization, corrupt data recovery, scoped reset, UUID meal IDs. Covered by tests.
 - **Server-managed authentication BFF** (`server/authHandlers.ts`): HttpOnly cookies, CSRF/origin checks, unverified-email block, registration anti-enumeration (incl. normalized provider errors), verification OTP/link flow, reset-password with global logout, lockouts/cooldowns, production `RATE_LIMIT_PEPPER` enforcement, trusted-proxy IP extraction. Covered by mocked route tests and live production checks (login/logout, verify link & 6-digit OTP, reset OTP/`accessToken`, lockout/cooldown); external email delivery awaits custom SMTP.
 - **Server-side Free/Pro entitlements & gating** (`server/entitlements.ts`, `server/dataHandler.ts`, `server/coachHandler.ts`): Free = 5 AI chats/day, 14-day history, no saved foods/meal planner/CSV report; Pro = 50/day, 365-day history, 250 saved foods, meal planner, CSV report; active Pro requires unexpired `current_period_end`; owner-scoped data access, admin-only metrics. Covered by mocked route tests.
 - **Data endpoint hardening**: UUID validation/idempotent meal upsert, saved-food 250 quota, analytics metadata allowlist, fail-closed account deletion with cascade, admin metrics using the entitlement evaluator. Covered by mocked route tests.
@@ -39,7 +39,7 @@
 
 ### D. Not Implemented
 - Live payment activation/fulfilment in production (intentionally disabled), invoices/receipts, GST tax handling, refund automation, plan upgrade/downgrade proration, pause/resume, dunning emails.
-- SMS OTP / phone verification provider (UI labels Unavailable).
+- SMS OTP / phone verification (removed from the UI/API; email is the only verification channel until a real SMS provider and server verification endpoint are added).
 - MFA, social/SSO login, email-change flow, session/device management UI.
 - CAPTCHA/WAF/bot protection and breached-password checks.
 - Background push reminders/service worker (reminders only fire while app tab is open).

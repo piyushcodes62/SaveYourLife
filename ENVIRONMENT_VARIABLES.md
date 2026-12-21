@@ -61,7 +61,7 @@ Configure these variables in your Netlify dashboard (Site configuration → Envi
 
 ## 5. Not Configured / Unavailable (as of 2026-12-21)
 - **Razorpay billing:** intentionally not configured; `PAYMENTS_ENABLED=false` and checkout returns `503 PAYMENTS_NOT_ACTIVATED`.
-- **SMS provider (Twilio/MessageBird/Vonage):** none configured; phone verification is intentionally unavailable (`phoneVerificationAvailable: false`, `phoneVerified: false`).
+- **SMS provider (Twilio/MessageBird/Vonage):** not integrated; phone/SMS verification is not offered, no phone numbers are collected, and auth responses no longer include phone/SMS fields.
 - **Custom SMTP:** not configured; Supabase's default email sender is active and rate-limited. Configure in Supabase dashboard (Auth → SMTP Settings) for reliable production verification/reset emails.
 - **Groq / USDA:** optional API keys not configured; `/api/coach` and `/api/food` truthfully report `liveAiEnabled: false` / `usdaEnabled: false` and use local fallbacks.
 - **Upstash Redis:** optional; not configured. Shared rate limiting/lockouts are active via Supabase Postgres RPCs.

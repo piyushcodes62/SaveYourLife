@@ -29,7 +29,6 @@ export interface AuthContextValue {
   refreshSession: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshEntitlements: () => Promise<void>;
-  enterDemoMode: () => void;
   signOut: () => Promise<void>;
 }
 
@@ -43,7 +42,6 @@ export const AuthContext = createContext<AuthContextValue>({
   refreshSession: async () => {},
   refreshProfile: async () => {},
   refreshEntitlements: async () => {},
-  enterDemoMode: () => {},
   signOut: async () => {},
 });
 
