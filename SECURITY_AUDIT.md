@@ -20,7 +20,7 @@ The current working tree replaces that design with a server-mediated Supabase Au
 **Current verification results (see §2):**
 - `npm run typecheck` — Pass (0 errors)
 - `npm run lint` — Pass (0 errors/warnings)
-- `npm test` — **19 / 19 tests pass** (unit and mocked route tests)
+- `npm test` — **20 / 20 tests pass** (unit and mocked route tests)
 - `npm run build` — Pass (Vite 7.3.8 production bundle with lazy route and vendor chunks)
 - `npm audit` — **0 vulnerabilities** (down from 12: 1 high, 9 moderate, 2 low; verified for full tree and `--omit=dev`)
 - Dangerous DOM sink scan (`dangerouslySetInnerHTML`, `innerHTML`, `document.write`, `eval(`, `new Function`) — **0 matches** in `src/`, `server/`, `netlify/`

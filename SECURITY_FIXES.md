@@ -124,7 +124,7 @@ This document lists the security and reliability fixes implemented in the curren
 ### Passed locally (2026-12-21)
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 errors/warnings
-- `npm test` — 19/19 tests pass (`tests/security.test.ts`)
+- `npm test` — 20/20 tests pass (`tests/security.test.ts`)
 - `npm run build` — successful production build
 - `npm audit` — 0 vulnerabilities
 
