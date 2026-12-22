@@ -540,7 +540,7 @@ export default function Dashboard({
               type="submit"
               variant="secondary"
               size="md"
-              aria-label="Save weigh-in"
+              aria-label="Log weigh-in"
               className="shrink-0 px-3.5"
               leftIcon={<Check className="h-4 w-4" />}
             >
@@ -791,7 +791,7 @@ export default function Dashboard({
                     setEditCalories(String(m.calories));
                   }}
                   className="min-w-0 flex-1 rounded-lg text-left"
-                  aria-label={`View instructions and edit ${m.name}`}
+                  title="View instructions and edit"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="truncate text-sm font-bold text-ink">{m.name}</p>

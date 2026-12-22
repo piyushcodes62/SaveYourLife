@@ -818,7 +818,7 @@ export default function Scanner({
                         key={mult}
                         type="button"
                         onClick={() => setServingInput(String(Math.round(selected.servingG * mult)))}
-                        aria-label={`Set portion to ${mult} times base serving`}
+                        aria-label={`${mult}× portion (${Math.round(selected.servingG * mult)} g)`}
                         className="rounded-lg border border-line bg-surface2 px-2.5 py-1 text-xs font-bold text-ink2 transition-colors hover:border-primary-soft2 hover:bg-primary-soft hover:text-primary-text"
                       >
                         {mult}×
