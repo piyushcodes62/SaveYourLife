@@ -1,8 +1,8 @@
 # SaveYourLife — Security Fixes Summary
 
-**Last Updated:** 2026-12-21
-**Code State:** Deployed to Netlify (`saveyourlife-app.netlify.app`); Supabase project `saveyourlife-app` provisioned with all four migrations applied and production env vars configured.
-**Verification:** Local `typecheck`, `lint`, `test` (**59/59**: 22 baseline + 16 server platform/auth + 12 server handlers + 9 client logic), `build`, and `audit` (0 vulnerabilities) pass in the working tree. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. **Hardening pass 2 (working tree, uncommitted / not yet deployed):** summary in §13. **Signup rate-limit fix (2026-12-21):** Supabase's default sender returned `429 over_email_send_rate_limit` on public signup (no custom SMTP), so production sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates an already-confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login; test user cleaned up), while password-reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. The "Try Demo Profile" sandbox and phone/SMS verification fields were removed. Razorpay, custom SMTP, Groq, USDA, Upstash, and `APP_ORIGIN` remain unconfigured (features truthfully disabled/degraded; payments disabled).
+**Last Updated:** 2026-12-22
+**Code State:** Deployed to Netlify (`saveyourlife-app.netlify.app`, latest deploy `6b2a472d50cfb586c89a4885`); Supabase project `saveyourlife-app` provisioned with all four migrations applied and production env vars configured. Hardening pass 2 committed/deployed (`7c5de8a`), followed by browser/Lighthouse fixes (`5b1ef7e`, `7572d53`).
+**Verification:** Local `typecheck`, `lint`, `test` (**61/61**: 22 baseline + 16 server platform/auth + 12 server handlers + 11 client logic), `build`, and `audit` (0 vulnerabilities) pass. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. Live verification on 2026-12-22 (latest deploy): **36/36** API smoke checks; browser E2E (signup → onboarding → dashboard/logging/coach/food/Label OCR → settings → account deletion); public Lighthouse routes all **1.0 accessibility / 1.0 best-practices / 1.0 SEO** with zero failures, signed-in Today/Label Check/Progress also 1.0/1.0/1.0; `/robots.txt` and `/sitemap.xml` served correctly. **Hardening pass 2:** summary in §13. **Signup rate-limit fix (2026-12-21):** Supabase's default sender returned `429 over_email_send_rate_limit` on public signup (no custom SMTP), so production sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates an already-confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login; test user cleaned up), while password-reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. The "Try Demo Profile" sandbox and phone/SMS verification fields were removed. Razorpay, custom SMTP, Groq, USDA, Upstash, and `APP_ORIGIN` remain unconfigured (features truthfully disabled/degraded; payments disabled).
 
 This document lists the security and reliability fixes implemented in the current codebase, grouped by area.
 
@@ -128,12 +128,21 @@ This document lists the security and reliability fixes implemented in the curren
 
 ## 12. Verification & Remaining Work
 
-### Passed locally (2026-12-21)
+### Passed locally (2026-12-22)
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 errors/warnings
-- `npm test` — 59/59 tests pass (`tests/security.test.ts` 22, `tests/server-platform.test.ts` 16, `tests/server-handlers.test.ts` 12, `tests/client-logic.test.ts` 9)
+- `npm test` — 61/61 tests pass (`tests/security.test.ts` 22, `tests/server-platform.test.ts` 16, `tests/server-handlers.test.ts` 12, `tests/client-logic.test.ts` 11)
 - `npm run build` — successful production build
 - `npm audit` — 0 vulnerabilities
+
+### Passed live against production (2026-12-22, latest deploy)
+- **API smoke:** `smoke.mjs` **36/36** passed (auth status/features, security headers CSP/HSTS/frame-deny, CSRF/originless 403, register+cookies, session, bootstrap, profile persistence, truthful coach/food, forgot-password 503, logout/login/generic 401, delete-account cascade and post-delete 401).
+- **Rate limiting:** 3 anonymous `/api/coach` POSTs returned 200 (`remaining` 2/1/0); 4th returned `429 PREVIEW_QUOTA_REACHED` with `Retry-After: 3600`.
+- **Browser E2E:** signup (201) → onboarding → dashboard; water/steps/sleep logging persisted after reload; Label Check sample OCR extracted 9/9 fields with **0 console errors/warnings** (CSP `data:` fix verified); Progress burned energy matched BMR + steps; local coach quota and replies; food search + logging Banana 105 kcal; pricing modal focus trap/Escape; sign out → login; account deletion via Settings UI returned to landing, subsequent login 401. All test accounts deleted.
+- **Adolescent copy (16-year-old):** onboarding shows FAO/WHO/UNU equation + growth-safe hint; dashboard reads `Fat loss target: 2250 kcal (TDEE − 250 kcal)`; local coach replies use `TDEE − 250 kcal (growth-safe deficit)` and FAO/WHO/UNU BMR — no `TDEE − 500` or `Mifflin-St Jeor` for minors.
+- **Honest email status:** Settings shows `Email not verified` with the auto-confirm explanation instead of `Email verified`.
+- **Lighthouse:** `/`, `/features`, `/pricing`, `/about`, `/faq`, `/contact`, `/privacy`, `/terms`, `/disclaimer` all score **accessibility 1.0, best-practices 1.0, SEO 1.0** with zero failed audits; signed-in Today (with logged meal), Label Check, and Progress also score **1.0/1.0/1.0** with zero failed audits. Public landing contrast/`label-content-name-mismatch` issues fixed.
+- **Crawlers/CSP:** `/robots.txt` returns `200 text/plain` with `Allow: /`, `Disallow: /api/`, sitemap reference; `/sitemap.xml` returns `200 application/xml`; HTML CSP `connect-src` includes `data:`.
 
 ### Passed live against production (2026-12-21)
 - **Auth & session:** auth status configured; unverified login blocked `403 EMAIL_NOT_VERIFIED`; verification via `token_hash` and 6-digit OTP; logout clears HttpOnly/Secure/SameSite cookies; password reset via recovery OTP and `accessToken` invalidates all existing sessions.
@@ -148,14 +157,18 @@ This document lists the security and reliability fixes implemented in the curren
 - Razorpay sandbox checkout/webhook/cancel/refund lifecycle (payments intentionally disabled until owner approval; Razorpay credentials absent).
 - Live Groq Coach and USDA proxy calls with real API keys (optional; local/OFF fallbacks active).
 - Upstash multi-instance rate limiting (optional; Postgres RPC backend live-verified) and concurrent-instance load testing.
-- Real-browser offline sync/outbox retry and full UI E2E flows.
+- Real-browser offline sync/outbox retry (airplane-mode/offline browser scenario) and live camera capture using physical device hardware; online UI flows and sample OCR were browser-verified 2026-12-22.
 - Backup/restore drills, legal review, and external production observability (see `SECURITY_AUDIT.md` §4).
 
 ---
 
-## 13. Hardening Pass 2 (Phases 1–10, working tree — not yet deployed)
+## 13. Hardening Pass 2 (Phases 1–10 — deployed 2026-12-22)
 
-**Status:** implemented and covered by local automated tests only (`npm test` 59/59). Requires approval before commit/push/deploy; production behavior remains the deployed build described above until then.
+**Status:** committed (`7c5de8a`), pushed to `origin/main`, and deployed to Netlify; follow-up fixes from live browser/Lighthouse verification committed and deployed (`5b1ef7e`, `7572d53`; latest deploy `6b2a472d50cfb586c89a4885`). Covered by **61/61** local tests and live API/browser/Lighthouse verification listed in §12. Follow-up fixes:
+- Age-aware goal and BMR copy derived from the actual `tdee - calories` gap (`MacroTargets.equation`, `calorieDeficit`, `calorieSurplus`) across Dashboard, Onboarding, and local coach; marketing/login/onboarding copy mentions FAO/WHO/UNU for ages 12–17.
+- Landing step-number contrast raised to `text-primary-text/70` (~5.6:1 on card surface); accessible names aligned with visible labels on weigh-in (`Log weigh-in`), meal rows, and portion multipliers.
+- Added `public/robots.txt` + `public/sitemap.xml`; added `data:` to CSP `connect-src` so Tesseract OCR worker data URLs are allowed.
+- Settings now shows `Email not verified` with an auto-confirm explanation while `AUTH_AUTO_CONFIRM_SIGNUP=true`; server session payload unchanged (`emailVerified` still reflects Supabase `email_confirmed_at`).
 
 ### 13.1 Rate limiting, sessions & HTTP boundary
 - **Fail-closed production rate limiting** (`server/errors.ts`, `server/rateLimit.ts`, `server/adapters.ts`): `RateLimitUnavailableError` and `UnavailableRateLimitStore`; missing persistent backend, partial/invalid Upstash config, invalid/non-HTTPS backend URLs in production, and any backend timeout/error/non-2xx/malformed payload produce `503 RATE_LIMIT_UNAVAILABLE` with `Retry-After: 5`. Memory store is local-dev/test only.
