@@ -713,6 +713,16 @@ test('HTTP: spoofed forwarding headers are ignored unless a trusted proxy is con
       '203.0.113.5',
     );
     assert.equal(extractClientIp({ 'x-forwarded-for': 'not-an-ip' }, '2001:db8::1'), '2001:db8::1');
+    // Platform-verified IP (Netlify context.ip) wins over any forwarding header.
+    assert.equal(
+      extractClientIp(
+        { 'x-forwarded-for': '1.2.3.4', 'x-nf-client-connection-ip': '9.9.9.9' },
+        '127.0.0.1',
+        '198.51.100.23',
+      ),
+      '198.51.100.23',
+    );
+    assert.equal(extractClientIp({ 'x-forwarded-for': '1.2.3.4' }, '127.0.0.1', 'not-an-ip'), '127.0.0.1');
 
     process.env.TRUSTED_PROXY_IP_HEADER = 'x-forwarded-for';
     assert.equal(extractClientIp({ 'x-forwarded-for': '1.2.3.4, 10.0.0.1' }, '10.0.0.1'), '1.2.3.4');

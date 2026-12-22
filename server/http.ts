@@ -63,7 +63,16 @@ function trustedProxyHeaderName(): string | null {
   return null;
 }
 
-export function extractClientIp(headers: Record<string, string | undefined>, remoteAddr?: string): string {
+export function extractClientIp(
+  headers: Record<string, string | undefined>,
+  remoteAddr?: string,
+  platformIp?: string | null,
+): string {
+  // Netlify Functions v2 exposes the verified client IP as context.ip (second
+  // handler argument). It is platform-controlled and cannot be spoofed by the
+  // client, so it takes precedence over forwarding headers.
+  const verifiedPlatformIp = normalizeIpCandidate(platformIp);
+  if (verifiedPlatformIp) return verifiedPlatformIp;
   const headerName = trustedProxyHeaderName();
   if (headerName) {
     const candidates: string[] = [];

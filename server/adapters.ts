@@ -115,6 +115,7 @@ export async function runWebHandler(
   request: Request,
   handler: NormalizedHandler,
   fallbackAction?: string,
+  platformIp?: string | null,
 ): Promise<Response> {
   const headers: Record<string, string | undefined> = {};
   request.headers.forEach((v, k) => {
@@ -163,7 +164,7 @@ export async function runWebHandler(
     headers,
     body,
     rawBody,
-    ip: extractClientIp(headers),
+    ip: extractClientIp(headers, undefined, platformIp),
     origin: deriveRequestOrigin(headers, isSecure),
     isSecure,
   };

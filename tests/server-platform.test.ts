@@ -663,6 +663,21 @@ test('Adapters: web handler maps failures, validates bodies, and preserves secur
     'fallback-action',
   );
   assert.equal(okRes.status, 200);
+  // Netlify Functions v2 pass the verified client IP as context.ip.
+  let platformSeen: NormalizedRequest | null = null;
+  const platformRes = await runWebHandler(
+    new Request('https://app.example.com/api/auth?action=status', {
+      headers: { 'x-forwarded-for': '1.2.3.4', 'x-nf-client-connection-ip': '9.9.9.9' },
+    }),
+    async (req) => {
+      platformSeen = req;
+      return httpJsonResponse(200, { ok: true });
+    },
+    undefined,
+    '198.51.100.42',
+  );
+  assert.equal(platformRes.status, 200);
+  assert.equal((platformSeen as NormalizedRequest | null)?.ip, '198.51.100.42');
   assert.equal(okRes.headers.get('x-frame-options'), 'DENY');
   assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(okRes.headers.get('cache-control'), 'no-store');
