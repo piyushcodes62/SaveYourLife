@@ -1,6 +1,6 @@
 # SaveYourLife — Privacy Policy
 
-**Last Updated:** 2026-12-21
+**Last Updated:** 2026-12-22
 **Status:** Engineering draft — must be reviewed by qualified legal counsel before commercial launch or enabling payments.
 
 ---
@@ -25,10 +25,10 @@ SaveYourLife caches the following in your browser's `localStorage` (under `syl_*
 ## 3. Account & Cloud Data (Live)
 When Supabase is configured (live in production):
 - Registration, sign-in, email verification (when email delivery is configured), and password recovery are handled via the server-side BFF `/api/auth` backed by **Supabase Auth**. Your email address, hashed password, and session tokens are managed by Supabase; active session tokens are held in `HttpOnly` cookies (`syl_at`, `syl_rt`) not readable by browser JavaScript.
-- **Current deployment signup mode:** because custom email delivery is not configured yet, registration creates an already-confirmed account through Supabase's server-side Admin API and signs you in immediately without sending a verification email. In this mode email ownership is not verified and password-reset emails are unavailable; endpoints return `503 EMAIL_DELIVERY_UNAVAILABLE` instead of pretending an email was sent. Once custom SMTP is configured, registration requires email verification before sign-in and password recovery by email is restored.
+- **Current deployment signup & email mode:** because custom SMTP is not configured yet, registration creates an already-confirmed account through Supabase's server-side Admin API and signs you in immediately without sending a verification email. In this mode email ownership is not verified. Password-reset emails are sent through Supabase's built-in email sender (rate-limited and unbranded); if the provider rejects a send due to rate limits, the endpoint returns `503 EMAIL_DELIVERY_UNAVAILABLE` instead of pretending an email was sent. Verification emails (`resend-verification`) are unavailable in this mode. Once custom SMTP is configured, registration requires email verification before sign-in and reliable/branded email delivery is enabled.
 - Your profile, logged meals, daily logs, and saved foods are stored in **Supabase PostgreSQL** with Row Level Security restricting each row to your authenticated user ID. Subscription entitlement records are server-managed and readable only by you.
 - **No phone/SMS data:** phone numbers are not collected, and SMS verification/recovery is not offered. Email is the only verification and account-recovery channel (subject to email delivery availability described above).
-- **Rate limiting & abuse prevention:** the server processes your IP address and a one-way keyed hash (using a server-side secret pepper) of your email identifier to enforce rate limits, cooldowns, and lockouts. IP addresses are obtained from the hosting platform's trusted proxy header (or the socket address); spoofed client headers are ignored.
+- **Rate limiting & abuse prevention:** the server processes your IP address and a one-way keyed hash (using a server-side secret pepper) of your email identifier to enforce rate limits, cooldowns, and lockouts. IP addresses are obtained from the hosting platform's verified client IP (`context.ip` on Netlify Functions v2, or the socket/trusted-proxy address); spoofed client headers are ignored. Rate-limit keys (IP address/hashed identifier + counters) are stored in Upstash Redis (primary, with automatic failover) and Supabase PostgreSQL RPC state (failover/backup).
 - **AI usage logs:** per-user daily request counts, token counts, and estimated cost are stored server-side for quota and cost control. Raw email addresses are not included.
 - **Payment records (if billing is later enabled):** payment provider events, subscription identifiers, status, and amounts in INR are stored server-side for entitlement and audit purposes. Card/UPI credentials are handled by the payment provider, not SaveYourLife.
 
@@ -51,7 +51,8 @@ Usage events are recorded server-side as low-cardinality event names with a **ha
 - **Groq AI Coach:** only active if the operator configures a server-side `GROQ_API_KEY` and you have enabled `ai_consent`. Your chat message and an anonymized daily nutrition/activity summary are sent through `/api/coach` to Groq for a response. Without consent or key, coaching runs locally in your browser.
 - **Tesseract.js OCR:** nutrition label images are processed locally on your device; OCR engine and language data are downloaded from `cdn.jsdelivr.net` / `tessdata.projectnaptha.com`.
 - **Google Fonts:** the Roboto font stylesheet is loaded from Google Fonts.
-- **Supabase (Auth/PostgreSQL):** cloud account and tracking data described in §3 if configured by the operator.
+- **Supabase (Auth/PostgreSQL/Email):** cloud account, tracking, and rate-limit failover data described in §3; authentication emails (including password-reset emails while custom SMTP is not configured) are delivered via Supabase's built-in email sender.
+- **Upstash Redis:** stores rate-limit counters and lockout keys (IP address or keyed email hash + timestamps) for abuse prevention, with automatic fallback to Supabase PostgreSQL; no health or meal data is stored there.
 - **Razorpay:** if commercial billing is enabled, checkout and payment processing are handled by Razorpay.
 
 ---
