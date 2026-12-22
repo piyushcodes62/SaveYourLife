@@ -167,9 +167,13 @@ async function handleAuthRequestInner(
       configured: Boolean(config),
       features: {
         emailVerification: !autoConfirmSignup,
-        passwordReset: !autoConfirmSignup,
+        passwordReset: Boolean(config),
         serverRateLimiting: true,
         autoConfirmSignup,
+        // In auto-confirm mode the provider's built-in sender handles the rare
+        // password-reset emails; it is real delivery but rate-limited compared
+        // with a dedicated custom SMTP provider.
+        emailDeliveryLimited: autoConfirmSignup,
       },
     });
   }
@@ -847,13 +851,6 @@ async function handleAuthRequestInner(
     const emailCheck = validateEmail(body.email);
     if (!emailCheck.ok) return jsonResponse(400, { error: emailCheck.error });
 
-    if (autoConfirmSignup) {
-      return jsonResponse(503, {
-        error: 'Password reset by email is unavailable because email delivery is not configured yet.',
-        code: 'EMAIL_DELIVERY_UNAVAILABLE',
-      });
-    }
-
     if (!config) {
       return jsonResponse(503, {
         error: 'Password reset requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md.',
@@ -894,8 +891,9 @@ async function handleAuthRequestInner(
     }
     if (isEmailDeliveryRateLimit(res.errorCode, res.errorMessage || '')) {
       return jsonResponse(503, {
-        error:
-          'Password-reset email could not be sent because the authentication provider email service is rate-limited. Please try again later.',
+        error: autoConfirmSignup
+          ? 'Password-reset email delivery is temporarily rate-limited by the authentication provider. Please try again later.'
+          : 'Password-reset email could not be sent because the authentication provider email service is rate-limited. Please try again later.',
         code: 'EMAIL_DELIVERY_UNAVAILABLE',
       });
     }

@@ -53,7 +53,13 @@ export default function Login({
   initialMode?: 'login' | 'register';
   onBackHome?: () => void;
 }) {
-  const { refreshSession, authConfigured, emailVerificationRequired } = useAuth();
+  const {
+    refreshSession,
+    authConfigured,
+    emailVerificationRequired,
+    passwordResetAvailable,
+    emailDeliveryLimited,
+  } = useAuth();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -868,9 +874,11 @@ export default function Login({
                         </h1>
                         <p className="mt-1.5 text-sm leading-relaxed text-muted">
                           {forgotStep === 'request'
-                            ? emailVerificationRequired
-                              ? 'Request a time-limited password-reset link sent to your registered email.'
-                              : 'Password-reset emails require email delivery, which is not configured on this deployment yet.'
+                            ? passwordResetAvailable
+                              ? emailDeliveryLimited
+                                ? 'Request a time-limited password-reset link sent to your registered email. Email delivery uses the authentication provider’s default sender and may be rate-limited; if it fails, please try again later.'
+                                : 'Request a time-limited password-reset link sent to your registered email.'
+                              : 'Password-reset emails are not available on this deployment yet.'
                             : 'Choose a strong new password. Existing sessions will be signed out.'}
                         </p>
                       </div>

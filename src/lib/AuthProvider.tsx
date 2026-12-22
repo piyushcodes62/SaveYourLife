@@ -28,6 +28,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authConfigured, setAuthConfigured] = useState(false);
   const [emailVerificationRequired, setEmailVerificationRequired] = useState(true);
   const [autoConfirmSignup, setAutoConfirmSignup] = useState(false);
+  const [passwordResetAvailable, setPasswordResetAvailable] = useState(true);
+  const [emailDeliveryLimited, setEmailDeliveryLimited] = useState(false);
   const sessionRef = useRef<AppSession | null>(null);
 
   const applySignedOut = useCallback(() => {
@@ -130,12 +132,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     fetch('/api/auth?action=status', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { features?: { emailVerification?: boolean; autoConfirmSignup?: boolean } } | null) => {
-        if (!cancelled && data?.features) {
-          setEmailVerificationRequired(data.features.emailVerification !== false);
-          setAutoConfirmSignup(data.features.autoConfirmSignup === true);
-        }
-      })
+      .then(
+        (
+          data: {
+            features?: {
+              emailVerification?: boolean;
+              passwordReset?: boolean;
+              autoConfirmSignup?: boolean;
+              emailDeliveryLimited?: boolean;
+            };
+          } | null,
+        ) => {
+          if (!cancelled && data?.features) {
+            setEmailVerificationRequired(data.features.emailVerification !== false);
+            setAutoConfirmSignup(data.features.autoConfirmSignup === true);
+            setPasswordResetAvailable(data.features.passwordReset !== false);
+            setEmailDeliveryLimited(data.features.emailDeliveryLimited === true);
+          }
+        },
+      )
       .catch(() => {
         // Keep the conservative default when status cannot be reached.
       });
@@ -190,6 +205,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         authConfigured,
         emailVerificationRequired,
         autoConfirmSignup,
+        passwordResetAvailable,
+        emailDeliveryLimited,
         refreshSession: syncSession,
         refreshProfile,
         refreshEntitlements,

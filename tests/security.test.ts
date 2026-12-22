@@ -59,6 +59,7 @@ test('Auth: status exposes email-only verification capabilities (no phone/SMS)',
     passwordReset: true,
     serverRateLimiting: true,
     autoConfirmSignup: false,
+    emailDeliveryLimited: false,
   });
 });
 
@@ -196,6 +197,9 @@ test('Auth: auto-confirm registration creates a confirmed account and signs in w
         { status: 200 },
       );
     }
+    if (u.endsWith('/auth/v1/recover')) {
+      return new Response('{}', { status: 200 });
+    }
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
 
@@ -205,9 +209,10 @@ test('Auth: auto-confirm registration creates a confirmed account and signs in w
   assert.equal(status.status, 200);
   assert.deepEqual((status.body as { features?: unknown }).features, {
     emailVerification: false,
-    passwordReset: false,
+    passwordReset: true,
     serverRateLimiting: true,
     autoConfirmSignup: true,
+    emailDeliveryLimited: true,
   });
 
   const reg = await handleAuthRequest(
@@ -252,15 +257,19 @@ test('Auth: auto-confirm registration creates a confirmed account and signs in w
   assert.equal(dupe.headers['Set-Cookie'], undefined);
   assert.ok(/could not create account/i.test((dupe.body as { error?: string }).error || ''));
 
-  // Password-reset email delivery is reported unavailable instead of pretending an email was sent.
+  // Password-reset emails are still requested from the provider in auto-confirm
+  // mode; the provider's default sender delivers them (subject to its rate limit).
   const beforeForgot = calls.length;
   const forgot = await handleAuthRequest(
     makeReq({ query: { action: 'forgot-password' }, ip: '198.51.100.12', body: { email: 'alice@example.com' } }),
     deps,
   );
-  assert.equal(forgot.status, 503);
-  assert.equal((forgot.body as { code?: string }).code, 'EMAIL_DELIVERY_UNAVAILABLE');
-  assert.equal(calls.length, beforeForgot);
+  assert.equal(forgot.status, 200);
+  assert.match((forgot.body as { message?: string }).message || '', /password-reset link has been sent/i);
+  assert.equal(calls.length, beforeForgot + 1);
+  const recoverCall = calls[calls.length - 1];
+  assert.ok(recoverCall.url.endsWith('/auth/v1/recover'));
+  assert.equal(recoverCall.body.email, 'alice@example.com');
 });
 
 test('Auth: provider email rate limit surfaces as EMAIL_DELIVERY_UNAVAILABLE (no fake sent email)', async () => {

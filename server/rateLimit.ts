@@ -9,10 +9,14 @@ import { logServerEvent } from './log.ts';
 //   2. Supabase Postgres RPC (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY -> check_rate_limit)
 //   3. Process-memory sliding window + lockout map (local dev / tests only)
 //
+// When both Upstash and Supabase are configured, Upstash is primary and
+// Supabase Postgres RPC is the failover if Upstash errors or times out.
+//
 // Production rules:
 //   - Persistent distributed backends are REQUIRED.
-//   - Any backend outage/error fails CLOSED by throwing RateLimitUnavailableError
-//     (handlers translate this into HTTP 503 RATE_LIMIT_UNAVAILABLE).
+//   - An outage/error in every configured persistent backend fails CLOSED by
+//     throwing RateLimitUnavailableError (handlers translate this into HTTP 503
+//     RATE_LIMIT_UNAVAILABLE).
 //   - Memory fallback is never used in production.
 // ---------------------------------------------------------------------------
 
@@ -591,6 +595,95 @@ export class SupabasePgRateLimitStore implements RateLimitStore {
   }
 }
 
+// Shared across store instances in the same process so a serverless instance
+// that observed a primary outage does not keep paying the timeout on every
+// request. Keyed by a non-secret primary identifier (the Upstash REST URL).
+const primaryOutageUntil = new Map<string, number>();
+const lastPrimaryOutageLog = new Map<string, number>();
+
+/**
+ * Prefers the primary persistent distributed backend (Upstash Redis) and fails
+ * over to the secondary persistent backend (Supabase Postgres RPC) when the
+ * primary errors, times out, or returns malformed data. Memory is never used.
+ * If both persistent backends fail, RateLimitUnavailableError propagates and
+ * handlers fail closed with HTTP 503 RATE_LIMIT_UNAVAILABLE.
+ */
+export class FailoverRateLimitStore implements RateLimitStore {
+  private primary: RateLimitStore;
+  private secondary: RateLimitStore;
+  private primaryId: string;
+  private nowFn: () => number;
+  private cooldownMs: number;
+
+  constructor(
+    primary: RateLimitStore,
+    secondary: RateLimitStore,
+    primaryId: string,
+    opts: { nowFn?: () => number; cooldownMs?: number } = {},
+  ) {
+    this.primary = primary;
+    this.secondary = secondary;
+    this.primaryId = primaryId;
+    this.nowFn = opts.nowFn ?? (() => Date.now());
+    this.cooldownMs = opts.cooldownMs ?? 60_000;
+  }
+
+  private async run<T>(operation: string, fn: (store: RateLimitStore) => Promise<T>): Promise<T> {
+    const now = this.nowFn();
+    const outageUntil = primaryOutageUntil.get(this.primaryId) ?? 0;
+    if (now >= outageUntil) {
+      try {
+        return await fn(this.primary);
+      } catch (err) {
+        if (!(err instanceof RateLimitUnavailableError)) throw err;
+        primaryOutageUntil.set(this.primaryId, now + this.cooldownMs);
+        const lastLog = lastPrimaryOutageLog.get(this.primaryId) ?? 0;
+        if (now - lastLog >= this.cooldownMs) {
+          lastPrimaryOutageLog.set(this.primaryId, now);
+          logServerEvent('warn', 'rate_limit_primary_failed_over', {
+            operation,
+            primary: 'upstash',
+            fallback: 'supabase',
+          });
+        }
+      }
+    }
+    // Secondary errors propagate as RateLimitUnavailableError (fail closed).
+    return fn(this.secondary);
+  }
+
+  incrementWindow(key: string, windowSeconds: number, limit: number): Promise<RateLimitResult> {
+    return this.run('increment_window', (store) => store.incrementWindow(key, windowSeconds, limit));
+  }
+
+  releaseWindow(key: string): Promise<void> {
+    return this.run('release_window', (store) => store.releaseWindow(key));
+  }
+
+  checkAndSetCooldown(key: string, cooldownSeconds: number): Promise<RateLimitResult> {
+    return this.run('check_and_set_cooldown', (store) => store.checkAndSetCooldown(key, cooldownSeconds));
+  }
+
+  recordFailureAndCheckLockout(
+    key: string,
+    maxFailures: number,
+    windowSeconds: number,
+    lockoutSeconds: number,
+  ): Promise<RateLimitResult> {
+    return this.run('record_failure', (store) =>
+      store.recordFailureAndCheckLockout(key, maxFailures, windowSeconds, lockoutSeconds),
+    );
+  }
+
+  isLockedOut(key: string): Promise<RateLimitResult> {
+    return this.run('is_locked_out', (store) => store.isLockedOut(key));
+  }
+
+  clearFailures(key: string): Promise<void> {
+    return this.run('clear_failures', (store) => store.clearFailures(key));
+  }
+}
+
 function isValidBackendUrl(raw: string, allowLocalHttp: boolean): boolean {
   try {
     const url = new URL(raw);
@@ -618,16 +711,28 @@ export function getRateLimitStore(): RateLimitStore {
   const isProd = process.env.NODE_ENV === 'production';
   const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const supaSrKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (upstashUrl || upstashToken) {
     // Partial or invalid Upstash configuration fails closed rather than
     // silently changing backend behaviour between deployments.
     if (!upstashUrl || !upstashToken || !isValidBackendUrl(upstashUrl, !isProd)) {
       return unavailableStore('upstash_invalid_config');
     }
-    return new UpstashRedisStore(upstashUrl, upstashToken);
+    const primary = new UpstashRedisStore(upstashUrl, upstashToken);
+    // When the persistent Postgres backend is also configured, use it as a
+    // failover so a transient Upstash outage does not take down every
+    // rate-limited endpoint. Misconfigured Supabase is ignored (Upstash alone
+    // remains the configured backend) and both failing still fails closed.
+    if (supaUrl && supaSrKey && isValidBackendUrl(supaUrl, !isProd)) {
+      return new FailoverRateLimitStore(
+        primary,
+        new SupabasePgRateLimitStore(supaUrl, supaSrKey),
+        `upstash:${upstashUrl}`,
+      );
+    }
+    return primary;
   }
-  const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const supaSrKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (supaUrl && supaSrKey) {
     if (!isValidBackendUrl(supaUrl, !isProd)) {
       return unavailableStore('supabase_url_invalid');

@@ -5,6 +5,7 @@ import { handleCoachRequest } from '../server/coachHandler.ts';
 import { handleDataRequest } from '../server/dataHandler.ts';
 import { handleFoodRequest } from '../server/foodHandler.ts';
 import {
+  FailoverRateLimitStore,
   MemoryRateLimitStore,
   SupabasePgRateLimitStore,
   UnavailableRateLimitStore,
@@ -270,6 +271,77 @@ test('Rate limit: production requires a valid persistent backend and fails close
     process.env.SUPABASE_URL = 'http://127.0.0.1:54321';
     assert.ok(getRateLimitStore() instanceof SupabasePgRateLimitStore);
   });
+
+  // With both persistent backends configured, Upstash is primary and Supabase RPC is failover.
+  await withEnv(
+    {
+      ...cleared,
+      NODE_ENV: 'production',
+      UPSTASH_REDIS_REST_URL: 'https://cache.example.com',
+      UPSTASH_REDIS_REST_TOKEN: 'token',
+      SUPABASE_URL: 'https://project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+    },
+    () => {
+      assert.ok(getRateLimitStore() instanceof FailoverRateLimitStore);
+      // An invalid/partial Upstash config still fails closed instead of silently swapping backends.
+      delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      assert.ok(getRateLimitStore() instanceof UnavailableRateLimitStore);
+    },
+  );
+});
+
+test('Rate limit: Upstash outage fails over to Supabase RPC and fails closed only when both backends fail', async () => {
+  const primaryCalls: string[] = [];
+  const secondaryCalls: string[] = [];
+  const now = { value: 1_000_000 };
+  const makePrimary = () =>
+    new UpstashRedisStore(
+      'https://primary.example.com',
+      'token',
+      (async (input: string | URL | Request) => {
+        primaryCalls.push(String(input));
+        return new Response('down', { status: 503 });
+      }) as typeof fetch,
+    );
+  const makeSecondary = (ok: boolean) =>
+    new SupabasePgRateLimitStore(
+      'https://secondary.supabase.co',
+      'service-key',
+      (async (input: string | URL | Request) => {
+        secondaryCalls.push(String(input));
+        return ok
+          ? jsonRes([{ allowed: true, remaining: 4, retry_after_sec: 0 }])
+          : new Response('down', { status: 503 });
+      }) as typeof fetch,
+    );
+
+  const store = new FailoverRateLimitStore(makePrimary(), makeSecondary(true), 'test-failover-ip', {
+    nowFn: () => now.value,
+    cooldownMs: 60_000,
+  });
+  const first = await store.incrementWindow('ip:1', 60, 5);
+  assert.deepEqual(first, { allowed: true, retryAfterSeconds: 0, remaining: 4 });
+  assert.equal(primaryCalls.length, 1);
+  assert.equal(secondaryCalls.length, 1);
+
+  // During the outage cooldown the primary is skipped (no repeated timeout cost).
+  const second = await store.incrementWindow('ip:1', 60, 5);
+  assert.equal(second.allowed, true);
+  assert.equal(primaryCalls.length, 1);
+  assert.equal(secondaryCalls.length, 2);
+
+  // After the cooldown the primary is retried.
+  now.value += 60_001;
+  await store.incrementWindow('ip:1', 60, 5);
+  assert.equal(primaryCalls.length, 2);
+  assert.equal(secondaryCalls.length, 3);
+
+  // If both persistent backends fail, the error propagates (HTTP 503 fail closed).
+  const bothDown = new FailoverRateLimitStore(makePrimary(), makeSecondary(false), 'test-failover-both', {
+    nowFn: () => now.value,
+  });
+  await assert.rejects(() => bothDown.incrementWindow('ip:2', 60, 5), RateLimitUnavailableError);
 });
 
 test('Rate limit: Upstash store uses atomic pipeline EVAL and fails closed on outages or malformed replies', async () => {
@@ -1241,8 +1313,8 @@ test('Auth: auto-confirm registration normalizes provider failures and email-dep
     }),
     depsWith(unusedFetch),
   );
-  assert.equal(forgot.status, 503);
-  assert.equal((forgot.body as { code?: string }).code, 'EMAIL_DELIVERY_UNAVAILABLE');
+  assert.equal(forgot.status, 200);
+  assert.match((forgot.body as { message?: string }).message || '', /password-reset link has been sent/i);
 
   const resend = await handleAuthRequest(
     makeReq({
@@ -1254,7 +1326,7 @@ test('Auth: auto-confirm registration normalizes provider failures and email-dep
   );
   assert.equal(resend.status, 503);
   assert.equal((resend.body as { code?: string }).code, 'EMAIL_DELIVERY_UNAVAILABLE');
-  assert.equal(fetchCalls, 0);
+  assert.equal(fetchCalls, 1);
 
   const networkCreate = await register(
     'net@example.com',
