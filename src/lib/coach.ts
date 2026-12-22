@@ -443,7 +443,7 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
     return (
       'When checking any food or label, watch 4 key signals:\n' +
       '1. Protein & Fiber vs. Sugar: aim for >=5g fiber or >=10g protein per serving, and <10g added sugar.\n' +
-      '2. Sodium: >500mg in a single snack uses over 20% of your daily 2,300mg cap.\n' +
+      '2. Sodium: >500mg in a single snack uses more than 20% of the 2,300mg daily upper limit (aim under 1,500mg where possible).\n' +
       '3. Fats: avoid hydrogenated/trans fats and limit heavy palm-oil snacks.\n' +
       '4. First 3 ingredients: they make up most of the packet! Try the Label Check tab to scan any packet.'
     );

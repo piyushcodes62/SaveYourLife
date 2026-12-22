@@ -127,11 +127,19 @@ export default function Scanner({
         return;
       }
       (async () => {
-        const out = await searchProducts('', category);
-        if (active) {
-          setResults(out.results);
-          setSourcesUsed(out.sourcesUsed);
-          setError(null);
+        try {
+          const out = await searchProducts('', category);
+          if (active) {
+            setResults(out.results);
+            setSourcesUsed(out.sourcesUsed);
+            setError(null);
+          }
+        } catch {
+          if (active) {
+            setResults([]);
+            setSourcesUsed([]);
+            setError('Could not load foods right now. Please try again or use manual entry.');
+          }
         }
       })();
       return () => {

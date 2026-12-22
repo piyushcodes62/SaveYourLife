@@ -9,6 +9,8 @@ import {
   type NormalizedRequest,
   type NormalizedResponse,
 } from './http.ts';
+import { isRateLimitUnavailableError, rateLimitUnavailableResponse } from './errors.ts';
+import { logServerEvent } from './log.ts';
 
 export type NormalizedHandler = (req: NormalizedRequest) => Promise<NormalizedResponse>;
 
@@ -23,6 +25,31 @@ function parseQuery(urlStr: string): Record<string, string | undefined> {
     // ignore malformed URL
   }
   return out;
+}
+
+function errorResponse(err: unknown): NormalizedResponse {
+  if (isRateLimitUnavailableError(err)) {
+    // Rate-limit backend outages are expected to fail closed with 503. Log the
+    // event without the error message (which may describe backend config).
+    logServerEvent('error', 'rate_limit_unavailable');
+    return rateLimitUnavailableResponse();
+  }
+  logServerEvent('error', 'unhandled_api_error', {
+    errorName: err instanceof Error ? err.name : typeof err,
+  });
+  return jsonResponse(500, { error: 'Internal server error.' });
+}
+
+function toWebResponse(out: NormalizedResponse): Response {
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(out.headers)) {
+    if (Array.isArray(v)) {
+      for (const item of v) headers.append(k, item);
+    } else {
+      headers.set(k, v);
+    }
+  }
+  return new Response(JSON.stringify(out.body), { status: out.status, headers });
 }
 
 export async function runNodeHandler(
@@ -53,11 +80,13 @@ export async function runNodeHandler(
       body = parsed.body;
       rawBody = parsed.rawBody;
     } catch (err) {
-      const msg = err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE'
-        ? 'Request payload too large.'
-        : 'Invalid JSON request body.';
-      const status = err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
-      sendNodeResponse(res, jsonResponse(status, { error: msg }));
+      const tooLarge = err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE';
+      sendNodeResponse(
+        res,
+        jsonResponse(tooLarge ? 413 : 400, {
+          error: tooLarge ? 'Request payload too large.' : 'Invalid JSON request body.',
+        }),
+      );
       return;
     }
   }
@@ -77,8 +106,8 @@ export async function runNodeHandler(
   try {
     const result = await handler(normalized);
     sendNodeResponse(res, result);
-  } catch {
-    sendNodeResponse(res, jsonResponse(500, { error: 'Internal server error.' }));
+  } catch (err) {
+    sendNodeResponse(res, errorResponse(err));
   }
 }
 
@@ -92,7 +121,12 @@ export async function runWebHandler(
     headers[k.toLowerCase()] = v;
   });
 
-  const urlObj = new URL(request.url);
+  let urlObj: URL;
+  try {
+    urlObj = new URL(request.url);
+  } catch {
+    return toWebResponse(jsonResponse(400, { error: 'Invalid request URL.' }));
+  }
   const query: Record<string, string | undefined> = {};
   urlObj.searchParams.forEach((v, k) => {
     query[k] = v;
@@ -101,26 +135,23 @@ export async function runWebHandler(
     query.action = fallbackAction;
   }
 
-  const isSecure = urlObj.protocol === 'https:' || headers['x-forwarded-proto'] === 'https';
+  const isSecure =
+    urlObj.protocol === 'https:' ||
+    headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production';
 
   let body: unknown = {};
   let rawBody = '';
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     rawBody = await request.text();
     if (rawBody.length > 65536) {
-      return new Response(JSON.stringify({ error: 'Request payload too large.' }), {
-        status: 413,
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      });
+      return toWebResponse(jsonResponse(413, { error: 'Request payload too large.' }));
     }
     if (rawBody) {
       try {
         body = JSON.parse(rawBody);
       } catch {
-        return new Response(JSON.stringify({ error: 'Invalid JSON request body.' }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        });
+        return toWebResponse(jsonResponse(400, { error: 'Invalid JSON request body.' }));
       }
     }
   }
@@ -139,22 +170,8 @@ export async function runWebHandler(
 
   try {
     const result = await handler(normalized);
-    const outHeaders = new Headers();
-    for (const [k, v] of Object.entries(result.headers)) {
-      if (Array.isArray(v)) {
-        for (const item of v) outHeaders.append(k, item);
-      } else {
-        outHeaders.set(k, v);
-      }
-    }
-    return new Response(JSON.stringify(result.body), {
-      status: result.status,
-      headers: outHeaders,
-    });
-  } catch {
-    return new Response(JSON.stringify({ error: 'Internal server error.' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-    });
+    return toWebResponse(result);
+  } catch (err) {
+    return toWebResponse(errorResponse(err));
   }
 }

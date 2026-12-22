@@ -367,7 +367,7 @@ export default function Dashboard({
                   ['Fat', `${targets.fat}g`, '25–28% kcal'],
                   ['Fiber (IOM)', `${targets.fiber}g`, '14g / 1,000 kcal'],
                   ['Sugar Cap', `<${targets.sugarLimit}g`, 'WHO <10% kcal'],
-                  ['Sodium Cap', `<${targets.sodiumLimit}mg`, 'AHA limit'],
+                  ['Sodium Cap', `<${targets.sodiumLimit}mg`, `AHA · ideal ~${targets.sodiumOptimal}mg`],
                   ['Water (EFSA)', `${(targets.waterMl / 1000).toFixed(1)}L`, '35 ml/kg'],
                 ].map(([label, val, sub]) => (
                   <div key={label} className="rounded-xl border border-line bg-surface2 p-2.5">

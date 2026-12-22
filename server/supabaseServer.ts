@@ -32,11 +32,17 @@ export function getSupabaseConfig(): SupabaseConfig | null {
   if (!url || !anonKey) return null;
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') return { url: parsed.origin + parsed.pathname.replace(/\/$/, ''), anonKey, serviceRoleKey };
+    if (parsed.protocol !== 'http:') return null;
+    // Production must never send service-role keys or auth tokens over plaintext HTTP.
+    if (process.env.NODE_ENV === 'production') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]') return null;
+    return { url: parsed.origin + parsed.pathname.replace(/\/$/, ''), anonKey, serviceRoleKey };
   } catch {
     return null;
   }
-  return { url, anonKey, serviceRoleKey };
 }
 
 export interface SupabaseCallResult<T> {

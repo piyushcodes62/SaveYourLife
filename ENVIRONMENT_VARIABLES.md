@@ -20,16 +20,24 @@ Configure these variables in your Netlify dashboard (Site configuration → Envi
 
 ---
 
-## 2. Rate Limiting & Client IP
+## 2. Rate Limiting, Client IP & Auth Redirect Origin
 
 | Variable | Scope | Required? | Description |
 | --- | --- | --- | --- |
-| `RATE_LIMIT_PEPPER` | Server-only (Secret) | **Required in production** (`NODE_ENV=production`) | Secret (32+ random bytes) used to hash email identifiers in rate-limit keys. `hashIdentifier()` throws in production if unset; outside production a per-process random fallback is used. **Configured in Netlify Production.** |
-| `UPSTASH_REDIS_REST_URL` | Server | Optional (not configured) | Upstash Redis REST URL; highest-priority shared rate-limit backend (takes precedence over Postgres RPC). Production currently uses the Supabase Postgres RPC backend. |
-| `UPSTASH_REDIS_REST_TOKEN` | Server-only (Secret) | Optional (not configured) | Upstash Redis REST bearer token. |
+| `RATE_LIMIT_PEPPER` | Server-only (Secret) | **Required in production** (`NODE_ENV=production`) | Secret (32+ random bytes) used to hash email identifiers in rate-limit keys. `hashIdentifier()` throws in production if unset, and the request fails closed with `503 RATE_LIMIT_UNAVAILABLE`. Outside production a per-process random fallback is used. **Configured in Netlify Production.** |
+| `UPSTASH_REDIS_REST_URL` | Server | Optional (not configured) | Upstash Redis REST URL (`https://...` in production). Highest-priority shared rate-limit backend. Partial/invalid Upstash configuration fails closed (`503 RATE_LIMIT_UNAVAILABLE`) instead of silently switching backends. |
+| `UPSTASH_REDIS_REST_TOKEN` | Server-only (Secret) | Optional (not configured) | Upstash Redis REST bearer token. Must be set together with `UPSTASH_REDIS_REST_URL`. |
 | `TRUSTED_PROXY_IP_HEADER` | Server | Optional | Explicit allowlist for a trusted reverse-proxy client-IP header. Allowed values: `x-forwarded-for`, `x-real-ip`, `x-nf-client-connection-ip`, `cf-connecting-ip`. Only set this when running behind a proxy you control. |
+| `APP_ORIGIN` (or `PUBLIC_APP_URL`) | Server | Optional (recommended in production; not configured yet) | Canonical public origin used to build and allowlist auth email/reset redirect links (e.g. `https://saveyourlife-app.netlify.app`). When set, redirect targets must match this origin exactly or the link-building helper fails closed. If unset, the request's server-controlled host header is used. |
 
-**Automatic proxy detection:** Netlify sets `NETLIFY=true` and supplies the client address in `x-nf-client-connection-ip`, which is trusted automatically. Without Netlify or `TRUSTED_PROXY_IP_HEADER`, forwarding headers are ignored, the socket `remoteAddress` is used (fallback `127.0.0.1`), and spoofed/malformed values are rejected.
+**Production rate-limit backend rules (`server/rateLimit.ts`):**
+- Production requires a **persistent shared backend**: Upstash Redis REST (preferred) or Supabase Postgres RPC (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`). Current production uses the Postgres RPC backend because Upstash is not configured.
+- If no persistent backend is configured, the configuration is partial/invalid, or the configured backend errors/times out, the request **fails closed with HTTP 503 and `code: "RATE_LIMIT_UNAVAILABLE"`** (`Retry-After: 5`). Production never silently falls back to per-instance memory.
+- In-memory limiting is used only outside production (local dev/tests).
+- **Automatic proxy detection:** Netlify sets `NETLIFY=true` and supplies the client address in `x-nf-client-connection-ip`, which is trusted automatically. Without Netlify or `TRUSTED_PROXY_IP_HEADER`, forwarding headers are ignored, the socket `remoteAddress` is used (fallback `127.0.0.1`), and malformed IP values are rejected.
+- Non-production Supabase/Upstash URLs must be valid URLs; production requires `https://` (except `localhost`/`127.0.0.1`/`[::1]` outside production).
+
+**Auth redirect origin:** `buildSafeRedirectUrl()` (`server/validation.ts`) uses `APP_ORIGIN`/`PUBLIC_APP_URL` when configured and refuses any other origin; it ignores the client `Origin` header. Set this variable in Netlify if the site is served from multiple hostnames.
 
 ---
 
@@ -65,7 +73,7 @@ Configure these variables in your Netlify dashboard (Site configuration → Envi
 - **SMS provider (Twilio/MessageBird/Vonage):** not integrated; phone/SMS verification is not offered, no phone numbers are collected, and auth responses no longer include phone/SMS fields.
 - **Custom SMTP:** not configured; Supabase's default email sender is active and rate-limited (`over_email_send_rate_limit` observed on public signup). Production sets `AUTH_AUTO_CONFIRM_SIGNUP=true` so registration creates confirmed accounts via the Admin API and signs in immediately; password-reset/resend endpoints return `503 EMAIL_DELIVERY_UNAVAILABLE`. Configure custom SMTP in the Supabase dashboard (Auth → SMTP Settings) for reliable production verification/reset emails, then remove `AUTH_AUTO_CONFIRM_SIGNUP`.
 - **Groq / USDA:** optional API keys not configured; `/api/coach` and `/api/food` truthfully report `liveAiEnabled: false` / `usdaEnabled: false` and use local fallbacks.
-- **Upstash Redis:** optional; not configured. Shared rate limiting/lockouts are active via Supabase Postgres RPCs.
-- **Observability (Sentry, etc.):** not implemented yet.
+- **Upstash Redis:** optional; not configured. Shared rate limiting/lockouts are active via Supabase Postgres RPCs. If a backend becomes unreachable, requests fail closed (`503 RATE_LIMIT_UNAVAILABLE`) rather than using unbounded memory limits.
+- **Observability (Sentry, etc.):** no external APM/error-tracking service is configured. Server handlers emit minimal structured JSON events to Netlify Function logs (`server/log.ts`: `rate_limit_store_unavailable`, `rate_limit_unavailable`, `unhandled_api_error`) with no PII, request bodies, tokens, or raw provider text. External alerting, uptime checks, and log-based dashboards remain to be configured.
 
 See `.env.example` for a copy-paste template with all server-side variables commented where optional.

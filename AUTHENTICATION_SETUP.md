@@ -89,11 +89,12 @@ SaveYourLife uses **Supabase Auth** behind a thin server-side BFF (`/api/auth` o
 | `analytics` (`/api/data?resource=analytics`) | 30 / min | — | HTTP 429 on exceed |
 
 ### Backends & Production Requirements
-Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory fallback (dev/single-instance).
+Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory (local dev / tests only).
 - **Production active backend (verified 2026-12-21):** Netlify production uses **Supabase Postgres RPCs** because `SUPABASE_SERVICE_ROLE_KEY` is configured and Upstash is absent. Live checks verified 5-failure login lockout (`429`, `Retry-After: 900`) and 60-second forgot-password cooldown (`429`) through this backend.
 - **Pepper:** In production (`NODE_ENV=production`), `RATE_LIMIT_PEPPER` is **mandatory** and is configured in Netlify; `hashIdentifier()` throws if it is missing (auth fails closed). Outside production, a per-process random 32-byte fallback is used (no hardcoded pepper).
-- **Shared rate limits & lockouts:** Upstash uses REST with a 3-second AbortController timeout. The Postgres backend calls service-role-only RPCs `check_rate_limit`, `check_lockout`, `record_auth_failure`, and `clear_auth_lockout` (created by migrations 3 and 4) with 3-second timeouts, sharing both window counters and lockout state across instances. If the shared backend is unreachable, the code falls back to per-instance memory, which is weaker across serverless instances — configure Upstash or the service role key in production.
-- **Client IP:** on Netlify (`NETLIFY=true`), `x-nf-client-connection-ip` is trusted automatically; otherwise forwarding headers are used only via an explicit `TRUSTED_PROXY_IP_HEADER` allowlist, and the socket `remoteAddress` is used as the fallback. See `ENVIRONMENT_VARIABLES.md`.
+- **Fail-closed production behavior:** a persistent distributed backend is required. If Upstash/Postgres are both unconfigured, the Upstash configuration is partial/invalid, or the configured backend errors/times out, the rate-limit store throws and handlers return **HTTP `503` `RATE_LIMIT_UNAVAILABLE`** (`Retry-After: 5`). Production never falls back to per-instance memory (memory is used only outside production).
+- **Atomic shared limits & lockouts:** Upstash uses REST `/pipeline` with atomic Lua `EVAL` scripts and a 3-second AbortController timeout. The Postgres backend calls service-role-only RPCs `check_rate_limit`, `check_lockout`, `record_auth_failure`, and `clear_auth_lockout` (migrations 3 and 4) with 3-second timeouts. Account/email window keys use `rl:`, cooldown keys use `cd:`, and failure/lockout keys use `fl:` prefixes, so each primitive is isolated.
+- **Client IP:** on Netlify (`NETLIFY=true`), `x-nf-client-connection-ip` is trusted automatically; otherwise forwarding headers are used only via an explicit `TRUSTED_PROXY_IP_HEADER` allowlist, and the socket/fallback address is used otherwise. See `ENVIRONMENT_VARIABLES.md`.
 
 ---
 
@@ -114,8 +115,9 @@ Priority: **Upstash Redis REST** → **Supabase Postgres RPC** → in-memory fal
 | `SUPABASE_SERVICE_ROLE_KEY` | Required for deletion/billing/AI-logging/admin/RPCs (**configured in Netlify**) | Service-role operations server-side only |
 | `RATE_LIMIT_PEPPER` | **Required in production** (**configured in Netlify**) | Secret pepper for identifier hashing |
 | `AUTH_AUTO_CONFIRM_SIGNUP` | Optional, currently **`true` in Netlify** | When exactly `true`, registration creates a confirmed account via the service-role Admin API and signs in immediately (no email sent). Requires `SUPABASE_SERVICE_ROLE_KEY`. Remove after custom SMTP is configured. |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Optional (not configured) | Shared Upstash Redis rate limiting; takes priority over Postgres RPC |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Optional (not configured) | Shared Upstash Redis rate limiting; takes priority over Postgres RPC. Partial/invalid config fails closed (`503 RATE_LIMIT_UNAVAILABLE`). |
 | `TRUSTED_PROXY_IP_HEADER` | Optional | Explicit trusted proxy header allowlist |
+| `APP_ORIGIN` (or `PUBLIC_APP_URL`) | Optional (recommended in production; not configured yet) | Canonical public origin used to build/allowlist auth email verification and password-reset redirect links |
 | `GROQ_API_KEY` | Optional (not configured) | Enables live Groq AI Coach via `/api/coach`; falls back to local coach |
 | `USDA_API_KEY` | Optional (not configured) | Enables USDA FoodData Central via `/api/food`; falls back to Local DB + OFF |
 

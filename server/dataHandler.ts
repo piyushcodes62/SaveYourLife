@@ -12,11 +12,13 @@ import {
   callSupabaseRest,
   getSupabaseConfig,
   type FetchLike,
+  type SupabaseCallResult,
   type SupabaseConfig,
   type SupabaseUser,
 } from './supabaseServer.ts';
 import { evaluateSubscriptionRow, resolveUserEntitlements, type SubscriptionRow } from './entitlements.ts';
 import { stripControlChars } from './validation.ts';
+import { isRateLimitUnavailableError, rateLimitUnavailableResponse } from './errors.ts';
 
 export interface DataDeps {
   config?: SupabaseConfig | null;
@@ -108,6 +110,72 @@ function clampNum(v: unknown, min: number, max: number, fallback: number): numbe
   return Math.max(min, Math.min(max, n));
 }
 
+function isValidYmd(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function isValidReminderTime(value: unknown): value is string {
+  return typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+function sanitizeStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => stripControlChars(item).trim().slice(0, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+interface SanitizedWorkout {
+  id: string;
+  name: string;
+  duration_min: number;
+  calories_burned: number;
+  type: 'strength' | 'cardio' | 'mobility' | 'walk';
+  logged_at: string;
+}
+
+const WORKOUT_TYPES = new Set(['strength', 'cardio', 'mobility', 'walk']);
+
+function sanitizeWorkouts(raw: unknown): SanitizedWorkout[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SanitizedWorkout[] = [];
+  for (const item of raw.slice(0, 25)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const w = item as Record<string, unknown>;
+    const name = typeof w.name === 'string' ? stripControlChars(w.name).trim().slice(0, 100) : '';
+    if (!name) continue;
+    const id = typeof w.id === 'string' ? stripControlChars(w.id).trim().slice(0, 64) : '';
+    const type = typeof w.type === 'string' && WORKOUT_TYPES.has(w.type) ? w.type : 'walk';
+    let loggedAt = new Date().toISOString();
+    if (typeof w.logged_at === 'string' && !Number.isNaN(Date.parse(w.logged_at))) {
+      loggedAt = new Date(w.logged_at).toISOString();
+    }
+    out.push({
+      id: id || `wk_${out.length + 1}`,
+      name,
+      duration_min: Math.round(clampNum(w.duration_min, 1, 600, 20)),
+      calories_burned: Math.round(clampNum(w.calories_burned, 0, 5000, 0)),
+      type: type as SanitizedWorkout['type'],
+      logged_at: loggedAt,
+    });
+  }
+  return out;
+}
+
+function restUnavailable(res: SupabaseCallResult<unknown>): NormalizedResponse | null {
+  if (res.unreachable || res.status >= 500) {
+    return jsonResponse(503, {
+      error: 'Database service is temporarily unavailable. Please try again shortly.',
+      code: 'DATA_UNAVAILABLE',
+    });
+  }
+  return null;
+}
+
 function csvEscape(v: unknown): string {
   const s = String(v ?? '').replace(/\r?\n/g, ' ');
   return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -130,8 +198,8 @@ async function requireAuthenticatedUser(
     return { ok: false, response: jsonResponse(401, { error: 'Authentication required.' }) };
   }
   const uRes = await callSupabaseAuth<SupabaseUser>(config, '/user', { method: 'GET', bearerToken: jwt }, fetchFn);
-  if (uRes.unreachable) {
-    return { ok: false, response: jsonResponse(503, { error: 'Authentication service unreachable.' }) };
+  if (uRes.unreachable || uRes.status >= 500) {
+    return { ok: false, response: jsonResponse(503, { error: 'Authentication service temporarily unavailable.' }, { 'Retry-After': '5' }) };
   }
   if (!uRes.ok || !uRes.data?.id) {
     return { ok: false, response: jsonResponse(401, { error: 'Invalid or expired session.' }) };
@@ -146,6 +214,18 @@ export async function handleDataRequest(
   req: NormalizedRequest,
   deps: DataDeps = {},
 ): Promise<NormalizedResponse> {
+  try {
+    return await handleDataRequestInner(req, deps);
+  } catch (err) {
+    if (isRateLimitUnavailableError(err)) return rateLimitUnavailableResponse();
+    throw err;
+  }
+}
+
+async function handleDataRequestInner(
+  req: NormalizedRequest,
+  deps: DataDeps = {},
+): Promise<NormalizedResponse> {
   if (!isSameOriginRequest(req)) {
     return jsonResponse(403, { error: 'Cross-origin request rejected.' });
   }
@@ -157,37 +237,48 @@ export async function handleDataRequest(
 
   // Privacy-safe analytics event ingestion (hashed identifier only; never stores PII)
   if (resource === 'analytics' && req.method === 'POST') {
-    const rl = await store.incrementWindow(`analytics:ip:${req.ip}`, 60, 30);
-    if (!rl.allowed) return jsonResponse(429, { error: 'Too many analytics events.' });
-
     const body = asObj(req.body);
     const eventName = typeof body.eventName === 'string' ? body.eventName.trim() : '';
     if (!VALID_ANALYTICS_EVENTS.has(eventName)) {
       return jsonResponse(400, { error: 'Invalid analytics event.' });
     }
-    if (config?.serviceRoleKey) {
-      const cookies = parseCookies(req.headers['cookie']);
-      let userIdHash: string | null = null;
-      if (cookies['syl_at']) {
-        const uRes = await callSupabaseAuth<SupabaseUser>(config, '/user', { method: 'GET', bearerToken: cookies['syl_at'] }, fetchFn);
-        if (uRes.ok && uRes.data?.id) userIdHash = hashIdentifier(uRes.data.id);
-      }
-      await callSupabaseRest(
-        config,
-        '/analytics_events',
-        {
-          method: 'POST',
-          useServiceRole: true,
-          body: {
-            event_name: eventName,
-            user_id_hash: userIdHash,
-            metadata: sanitizeAnalyticsMetadata(body.metadata),
-          },
-        },
-        fetchFn,
-      );
+    const rl = await store.incrementWindow(`analytics:ip:${req.ip}`, 60, 30);
+    if (!rl.allowed) {
+      return jsonResponse(429, { error: 'Too many analytics events.' }, { 'Retry-After': String(rl.retryAfterSeconds) });
     }
-    return jsonResponse(202, { ok: true });
+    if (!config?.serviceRoleKey) {
+      return jsonResponse(503, {
+        error: 'Analytics storage is not configured.',
+        code: 'ANALYTICS_UNAVAILABLE',
+      });
+    }
+
+    const cookies = parseCookies(req.headers['cookie']);
+    let userIdHash: string | null = null;
+    if (cookies['syl_at']) {
+      const uRes = await callSupabaseAuth<SupabaseUser>(config, '/user', { method: 'GET', bearerToken: cookies['syl_at'] }, fetchFn);
+      if (uRes.ok && uRes.data?.id) userIdHash = hashIdentifier(uRes.data.id);
+    }
+    const insertRes = await callSupabaseRest(
+      config,
+      '/analytics_events',
+      {
+        method: 'POST',
+        useServiceRole: true,
+        body: {
+          event_name: eventName,
+          user_id_hash: userIdHash,
+          metadata: sanitizeAnalyticsMetadata(body.metadata),
+        },
+      },
+      fetchFn,
+    );
+    if (!insertRes.ok) {
+      const unavailable = restUnavailable(insertRes);
+      if (unavailable) return unavailable;
+      return jsonResponse(503, { error: 'Could not persist analytics event. Please try again.', code: 'ANALYTICS_UNAVAILABLE' });
+    }
+    return jsonResponse(202, { ok: true, persisted: true });
   }
 
   const auth = await requireAuthenticatedUser(req, config, fetchFn);
@@ -230,11 +321,24 @@ export async function handleDataRequest(
       ),
     ]);
 
+    if (!pRes.ok || !mRes.ok || !lRes.ok || !sRes.ok) {
+      return jsonResponse(503, {
+        error: 'Could not load your saved data right now. Please try again.',
+        code: 'DATA_UNAVAILABLE',
+      });
+    }
+    if (!Array.isArray(pRes.data) || !Array.isArray(mRes.data) || !Array.isArray(lRes.data) || !Array.isArray(sRes.data)) {
+      return jsonResponse(503, {
+        error: 'The saved data response was incomplete. Please try again.',
+        code: 'DATA_UNAVAILABLE',
+      });
+    }
+
     return jsonResponse(200, {
-      profile: Array.isArray(pRes.data) ? pRes.data[0] ?? null : null,
-      meals: Array.isArray(mRes.data) ? mRes.data : [],
-      dailyLogs: Array.isArray(lRes.data) ? lRes.data : [],
-      savedFoods: Array.isArray(sRes.data) ? sRes.data : [],
+      profile: pRes.data[0] ?? null,
+      meals: mRes.data,
+      dailyLogs: lRes.data,
+      savedFoods: sRes.data,
       entitlements,
     });
   }
@@ -245,9 +349,7 @@ export async function handleDataRequest(
     const diet = typeof body.dietary_preference === 'string' && VALID_DIETS.has(body.dietary_preference)
       ? body.dietary_preference
       : 'none';
-    const allergies = Array.isArray(body.allergies)
-      ? body.allergies.filter((a): a is string => typeof a === 'string').map((a) => stripControlChars(a).trim().slice(0, 40)).filter(Boolean).slice(0, 12)
-      : [];
+    const allergies = sanitizeStringList(body.allergies, 12, 40);
 
     const payload = {
       id: user.id,
@@ -269,9 +371,7 @@ export async function handleDataRequest(
       allergies,
       ai_consent: Boolean(body.ai_consent),
       reminders_enabled: Boolean(body.reminders_enabled),
-      reminder_time: typeof body.reminder_time === 'string' && /^\d{2}:\d{2}$/.test(body.reminder_time)
-        ? body.reminder_time
-        : '09:00',
+      reminder_time: isValidReminderTime(body.reminder_time) ? body.reminder_time : '09:00',
       updated_at: new Date().toISOString(),
     };
 
@@ -281,7 +381,11 @@ export async function handleDataRequest(
       { method: 'POST', userJwt: jwt, prefer: 'resolution=merge-duplicates,return=representation', body: payload },
       fetchFn,
     );
-    if (!res.ok) return jsonResponse(400, { error: res.errorMessage || 'Could not save profile.' });
+    if (!res.ok) {
+      const unavailable = restUnavailable(res);
+      if (unavailable) return unavailable;
+      return jsonResponse(400, { error: 'Could not save profile.' });
+    }
     return jsonResponse(200, { profile: Array.isArray(res.data) ? res.data[0] ?? payload : payload });
   }
 
@@ -310,8 +414,8 @@ export async function handleDataRequest(
         nutri_score: typeof b.nutri_score === 'string' ? b.nutri_score.slice(0, 4) : null,
         safety_grade: typeof b.safety_grade === 'string' ? b.safety_grade.slice(0, 4) : 'C',
         additives_count: Math.round(clampNum(b.additives_count, 0, 200, 0)),
-        additives: Array.isArray(b.additives) ? b.additives.filter((x): x is string => typeof x === 'string').slice(0, 30) : [],
-        safety_notes: Array.isArray(b.safety_notes) ? b.safety_notes.filter((x): x is string => typeof x === 'string').slice(0, 20) : [],
+        additives: sanitizeStringList(b.additives, 30, 100),
+        safety_notes: sanitizeStringList(b.safety_notes, 20, 300),
         logged_at: typeof b.logged_at === 'string' && !Number.isNaN(Date.parse(b.logged_at)) ? b.logged_at : new Date().toISOString(),
       };
       const res = await callSupabaseRest<Record<string, unknown>[]>(
@@ -325,7 +429,11 @@ export async function handleDataRequest(
         },
         fetchFn,
       );
-      if (!res.ok) return jsonResponse(400, { error: res.errorMessage || 'Could not log meal.' });
+      if (!res.ok) {
+        const unavailable = restUnavailable(res);
+        if (unavailable) return unavailable;
+        return jsonResponse(400, { error: 'Could not log meal.' });
+      }
       return jsonResponse(201, { meal: Array.isArray(res.data) ? res.data[0] : payload });
     }
 
@@ -338,7 +446,11 @@ export async function handleDataRequest(
         { method: 'DELETE', userJwt: jwt },
         fetchFn,
       );
-      if (!res.ok) return jsonResponse(400, { error: 'Could not delete meal.' });
+      if (!res.ok) {
+        const unavailable = restUnavailable(res);
+        if (unavailable) return unavailable;
+        return jsonResponse(400, { error: 'Could not delete meal.' });
+      }
       return jsonResponse(200, { ok: true });
     }
   }
@@ -346,7 +458,7 @@ export async function handleDataRequest(
   // ---- Daily log upsert ----
   if (resource === 'daily-log' && req.method === 'POST') {
     const b = asObj(req.body);
-    const logDate = typeof b.log_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.log_date)
+    const logDate = isValidYmd(b.log_date)
       ? b.log_date
       : new Date().toISOString().slice(0, 10);
     const payload = {
@@ -356,7 +468,7 @@ export async function handleDataRequest(
       steps: Math.round(clampNum(b.steps, 0, 200000, 0)),
       water_ml: Math.round(clampNum(b.water_ml, 0, 20000, 0)),
       sleep_hours: b.sleep_hours != null ? clampNum(b.sleep_hours, 0, 24, 7) : null,
-      workouts: Array.isArray(b.workouts) ? b.workouts.slice(0, 25) : [],
+      workouts: sanitizeWorkouts(b.workouts),
     };
     const res = await callSupabaseRest<Record<string, unknown>[]>(
       cfg,
@@ -364,7 +476,11 @@ export async function handleDataRequest(
       { method: 'POST', userJwt: jwt, prefer: 'resolution=merge-duplicates,return=representation', body: payload },
       fetchFn,
     );
-    if (!res.ok) return jsonResponse(400, { error: res.errorMessage || 'Could not update daily log.' });
+    if (!res.ok) {
+      const unavailable = restUnavailable(res);
+      if (unavailable) return unavailable;
+      return jsonResponse(400, { error: 'Could not update daily log.' });
+    }
     return jsonResponse(200, { dailyLog: Array.isArray(res.data) ? res.data[0] : payload });
   }
 
@@ -378,7 +494,12 @@ export async function handleDataRequest(
         { userJwt: jwt },
         fetchFn,
       );
-      return jsonResponse(200, { savedFoods: Array.isArray(res.data) ? res.data : [], plan: entitlements.plan });
+      if (!res.ok || !Array.isArray(res.data)) {
+        const unavailable = restUnavailable(res);
+        if (unavailable) return unavailable;
+        return jsonResponse(502, { error: 'Could not load saved foods. Please try again.', code: 'DATA_UNAVAILABLE' });
+      }
+      return jsonResponse(200, { savedFoods: res.data, plan: entitlements.plan });
     }
     if (req.method === 'POST') {
       const maxSavedFoods = entitlements.limits.savedFoodsLimit;
@@ -433,7 +554,11 @@ export async function handleDataRequest(
         },
         fetchFn,
       );
-      if (!res.ok) return jsonResponse(400, { error: res.errorMessage || 'Could not save food.' });
+      if (!res.ok) {
+        const unavailable = restUnavailable(res);
+        if (unavailable) return unavailable;
+        return jsonResponse(400, { error: 'Could not save food.' });
+      }
       return jsonResponse(201, { savedFood: Array.isArray(res.data) ? res.data[0] : null });
     }
     if (req.method === 'DELETE') {
@@ -445,7 +570,11 @@ export async function handleDataRequest(
         { method: 'DELETE', userJwt: jwt },
         fetchFn,
       );
-      if (!res.ok) return jsonResponse(502, { error: 'Could not delete saved food. Please try again.' });
+      if (!res.ok) {
+        const unavailable = restUnavailable(res);
+        if (unavailable) return unavailable;
+        return jsonResponse(502, { error: 'Could not delete saved food. Please try again.' });
+      }
       return jsonResponse(200, { ok: true });
     }
   }
@@ -461,7 +590,12 @@ export async function handleDataRequest(
       { userJwt: jwt },
       fetchFn,
     );
-    const prof = Array.isArray(pRes.data) ? pRes.data[0] ?? {} : {};
+    if (!pRes.ok || !Array.isArray(pRes.data)) {
+      const unavailable = restUnavailable(pRes);
+      if (unavailable) return unavailable;
+      return jsonResponse(503, { error: 'Could not load your profile for meal planning. Please try again.', code: 'DATA_UNAVAILABLE' });
+    }
+    const prof = pRes.data[0] ?? {};
     const calGoal = Number(prof.daily_calorie_goal || 2000);
     const diet = String(prof.dietary_preference || 'none');
     const allergies = Array.isArray(prof.allergies) ? (prof.allergies as string[]).map((a) => a.toLowerCase()) : [];
@@ -535,8 +669,14 @@ export async function handleDataRequest(
         fetchFn,
       ),
     ]);
-    const logs = Array.isArray(lRes.data) ? lRes.data : [];
-    const meals = Array.isArray(mRes.data) ? mRes.data : [];
+    if (!mRes.ok || !lRes.ok || !Array.isArray(mRes.data) || !Array.isArray(lRes.data)) {
+      return jsonResponse(503, {
+        error: 'Could not build your analytics report right now. Please try again.',
+        code: 'DATA_UNAVAILABLE',
+      });
+    }
+    const logs = lRes.data;
+    const meals = mRes.data;
     const header = 'date,steps,water_ml,weight_kg,sleep_hours,meals_logged,total_calories,total_protein_g';
     const byDate = new Map<string, { count: number; cal: number; pro: number }>();
     for (const m of meals) {
@@ -565,13 +705,25 @@ export async function handleDataRequest(
       callSupabaseRest<Record<string, unknown>[]>(cfg, `/daily_logs?user_id=eq.${encodeURIComponent(user.id)}&order=log_date.desc`, { userJwt: jwt }, fetchFn),
       callSupabaseRest<Record<string, unknown>[]>(cfg, `/saved_foods?user_id=eq.${encodeURIComponent(user.id)}`, { userJwt: jwt }, fetchFn),
     ]);
+    if (!pRes.ok || !mRes.ok || !lRes.ok || !sRes.ok) {
+      return jsonResponse(503, {
+        error: 'Could not load all of your data for export right now. Nothing was exported; please try again.',
+        code: 'DATA_UNAVAILABLE',
+      });
+    }
+    if (!Array.isArray(pRes.data) || !Array.isArray(mRes.data) || !Array.isArray(lRes.data) || !Array.isArray(sRes.data)) {
+      return jsonResponse(503, {
+        error: 'The export response was incomplete. Nothing was exported; please try again.',
+        code: 'DATA_UNAVAILABLE',
+      });
+    }
     return jsonResponse(200, {
       exportedAt: new Date().toISOString(),
       account: { id: user.id, email: user.email },
-      profile: Array.isArray(pRes.data) ? pRes.data[0] ?? null : null,
-      meals: Array.isArray(mRes.data) ? mRes.data : [],
-      dailyLogs: Array.isArray(lRes.data) ? lRes.data : [],
-      savedFoods: Array.isArray(sRes.data) ? sRes.data : [],
+      profile: pRes.data[0] ?? null,
+      meals: mRes.data,
+      dailyLogs: lRes.data,
+      savedFoods: sRes.data,
     });
   }
 
@@ -597,7 +749,7 @@ export async function handleDataRequest(
       { method: 'DELETE', useServiceRole: true },
       fetchFn,
     );
-    if (delRes.unreachable) {
+    if (delRes.unreachable || delRes.status >= 500) {
       return jsonResponse(503, { error: 'Authentication service unreachable. No data was deleted; please retry.' });
     }
     if (!delRes.ok) {
@@ -624,8 +776,18 @@ export async function handleDataRequest(
       },
       {
         'Set-Cookie': [
-          formatCookie('syl_at', '', { maxAge: 0, secure: req.isSecure, httpOnly: true, sameSite: 'Lax' }),
-          formatCookie('syl_rt', '', { maxAge: 0, secure: req.isSecure, httpOnly: true, sameSite: 'Lax' }),
+          formatCookie('syl_at', '', {
+            maxAge: 0,
+            secure: req.isSecure || process.env.NODE_ENV === 'production',
+            httpOnly: true,
+            sameSite: 'Lax',
+          }),
+          formatCookie('syl_rt', '', {
+            maxAge: 0,
+            secure: req.isSecure || process.env.NODE_ENV === 'production',
+            httpOnly: true,
+            sameSite: 'Lax',
+          }),
         ],
       },
     );
@@ -639,7 +801,13 @@ export async function handleDataRequest(
       { userJwt: jwt },
       fetchFn,
     );
-    const role = Array.isArray(pRes.data) ? pRes.data[0]?.role : 'user';
+    if (!pRes.ok || !Array.isArray(pRes.data)) {
+      return jsonResponse(503, {
+        error: 'Could not verify admin access right now. Please try again.',
+        code: 'DATA_UNAVAILABLE',
+      });
+    }
+    const role = pRes.data[0]?.role;
     if (role !== 'admin') {
       return jsonResponse(403, { error: 'Admin privileges required.' });
     }
@@ -654,9 +822,22 @@ export async function handleDataRequest(
       ),
       callSupabaseRest<{ estimated_cost_usd: number }[]>(cfg, '/ai_usage_logs?select=estimated_cost_usd&limit=1000', { useServiceRole: true, userJwt: jwt }, fetchFn),
     ]);
-    const events = Array.isArray(evRes.data) ? evRes.data : [];
-    const subs = Array.isArray(subRes.data) ? subRes.data : [];
-    const aiLogs = Array.isArray(aiRes.data) ? aiRes.data : [];
+    if (
+      !evRes.ok ||
+      !subRes.ok ||
+      !aiRes.ok ||
+      !Array.isArray(evRes.data) ||
+      !Array.isArray(subRes.data) ||
+      !Array.isArray(aiRes.data)
+    ) {
+      return jsonResponse(503, {
+        error: 'Could not load admin metrics right now. Please try again.',
+        code: 'DATA_UNAVAILABLE',
+      });
+    }
+    const events = evRes.data;
+    const subs = subRes.data;
+    const aiLogs = aiRes.data;
 
     const eventCounts: Record<string, number> = {};
     for (const e of events) eventCounts[e.event_name] = (eventCounts[e.event_name] ?? 0) + 1;

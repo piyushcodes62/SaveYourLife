@@ -427,6 +427,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-canvas text-ink lg:pl-[272px]">
+      <a
+        href="#main-content"
+        className="sr-only z-50 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-ink focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
+      >
+        Skip to main content
+      </a>
       {/* Desktop Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-[272px] flex-col border-r border-line bg-surface px-4 py-5 lg:flex">
         <div className="flex items-center justify-between gap-2 px-2">
@@ -576,7 +582,11 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-5xl px-4 pb-28 pt-6 sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="mx-auto w-full max-w-5xl px-4 pb-28 pt-6 outline-none sm:px-6 lg:px-8 lg:pb-12 lg:pt-8"
+      >
         {pendingSync > 0 && (
           <Alert tone="warning" className="mb-5" role="status" icon={<CloudOff className="h-4 w-4" />}>
             <div className="flex flex-wrap items-center justify-between gap-2">

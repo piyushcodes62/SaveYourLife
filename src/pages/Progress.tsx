@@ -377,7 +377,7 @@ export default function Progress({ onOpenPricing }: { onOpenPricing?: () => void
               );
             })}
             <p className="pt-1 text-[11px] leading-relaxed text-faint">
-              Burned estimates combine Mifflin-St Jeor resting energy + NEAT + logged steps/workouts; informational only.
+              Burned estimates combine resting energy (Mifflin-St Jeor for adults, FAO/WHO/UNU for ages 12–17) + logged steps/workouts; informational only.
             </p>
           </div>
         )}

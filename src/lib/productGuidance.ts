@@ -39,9 +39,9 @@ export function buildProductInstructionCards(
       `Contains ${sugar}g sugar (${sugarPct}% of your WHO ${targets.sugarLimit}g daily limit). Stick to 1 measured serving and avoid pairing with sweetened drinks.`,
     );
   }
-  if (sodium > 450 || sodiumPct >= 25) {
+  if (sodiumPct >= 20) {
     portionInstructions.push(
-      `High sodium (${sodium}mg — ${sodiumPct}% of 2,300mg daily cap). Drink an extra 350–500 ml of water and keep remaining meals lightly salted.`,
+      `High sodium: ${sodium}mg is about ${sodiumPct}% of the ${targets.sodiumLimit}mg daily upper limit (aim closer to ${targets.sodiumOptimal}mg where possible). Balance the day with lightly salted meals and drink water.`,
     );
   }
   if (calories >= 450 && profile?.goal === 'lose') {

@@ -185,7 +185,7 @@ function sanitizeProfile(raw: unknown): Profile | null {
     allergies,
     ai_consent: Boolean(raw.ai_consent),
     reminders_enabled: Boolean(raw.reminders_enabled),
-    reminder_time: typeof raw.reminder_time === 'string' && /^\d{2}:\d{2}$/.test(raw.reminder_time)
+    reminder_time: typeof raw.reminder_time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.reminder_time)
       ? raw.reminder_time
       : '09:00',
     role: raw.role === 'admin' ? 'admin' : 'user',
@@ -301,6 +301,32 @@ export function clearUserLocalData(userId: string): void {
   }
 }
 
+/**
+ * Removes all locally cached health data that belongs to any user other than
+ * `userId`. Called when a session is established so a shared device never
+ * retains a previous account's health records after an account switch.
+ */
+export function pruneLocalDataExceptUser(userId: string): void {
+  try {
+    const profiles = readProfilesMap();
+    const kept: Record<string, Profile> = {};
+    if (profiles[userId]) kept[userId] = profiles[userId];
+    writeJson(KEYS.PROFILES, kept);
+    writeJson(KEYS.MEALS, readMealsArray().filter((m) => m.user_id === userId));
+    writeJson(KEYS.DAILY_LOGS, readDailyLogsArray().filter((l) => l.user_id === userId));
+
+    const ownOutboxKey = `syl_sync_outbox_v1_${userId}`;
+    const staleKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('syl_sync_outbox_v1_') && k !== ownOutboxKey) staleKeys.push(k);
+    }
+    for (const k of staleKeys) localStorage.removeItem(k);
+  } catch {
+    // Ignore storage access errors in restricted browser contexts
+  }
+}
+
 export function clearAllAppLocalData(): void {
   try {
     const toRemove: string[] = [];
@@ -320,15 +346,26 @@ export function replaceUserLocalCache(
   userId: string,
   data: { profile: Profile | null; meals: Meal[]; dailyLogs: DailyLog[] },
 ): void {
+  // The server payload is authoritative for this user's cached slice: replace
+  // it even when the server returns an empty history.
+  const profiles = readProfilesMap();
+  delete profiles[userId];
   if (data.profile) {
-    upsertProfile(data.profile);
+    const cleanProfile = sanitizeProfile(data.profile);
+    if (cleanProfile && cleanProfile.id === userId) profiles[userId] = cleanProfile;
   }
+  writeJson(KEYS.PROFILES, profiles);
+
   const otherMeals = readMealsArray().filter((m) => m.user_id !== userId);
-  const validMeals = data.meals.map(sanitizeMeal).filter((m): m is Meal => m !== null);
+  const validMeals = data.meals
+    .map(sanitizeMeal)
+    .filter((m): m is Meal => m !== null && m.user_id === userId);
   writeJson(KEYS.MEALS, [...otherMeals, ...validMeals]);
 
   const otherLogs = readDailyLogsArray().filter((l) => l.user_id !== userId);
-  const validLogs = data.dailyLogs.map(sanitizeDailyLog).filter((l): l is DailyLog => l !== null);
+  const validLogs = data.dailyLogs
+    .map(sanitizeDailyLog)
+    .filter((l): l is DailyLog => l !== null && l.user_id === userId);
   writeJson(KEYS.DAILY_LOGS, [...otherLogs, ...validLogs]);
 }
 

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 
 export interface NormalizedRequest {
   method: string;
@@ -40,16 +41,9 @@ function normalizeIpCandidate(raw: string | undefined | null): string | null {
     // IPv4:port -> IPv4
     value = value.slice(0, value.lastIndexOf(':'));
   }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-  const m = value.match(ipv4);
-  if (m) {
-    const parts = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-    return parts.every((n) => n >= 0 && n <= 255) ? parts.join('.') : null;
-  }
-  // Basic IPv6 (including compressed / IPv4-mapped forms)
-  if (/^[0-9a-fA-F:.]+$/.test(value) && value.includes(':') && value.length >= 2 && value.length <= 45) {
-    return value.toLowerCase();
-  }
+  const family = isIP(value);
+  if (family === 4) return value;
+  if (family === 6) return value.toLowerCase();
   return null;
 }
 
@@ -89,49 +83,99 @@ export function extractClientIp(headers: Record<string, string | undefined>, rem
   return normalizeIpCandidate(remoteAddr) || '127.0.0.1';
 }
 
+const HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i;
+
+function sanitizeHost(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const value = raw.trim().toLowerCase();
+  if (!value || value.length > 255) return null;
+  if (!HOST_RE.test(value)) return null;
+  // Validate the port range when present.
+  const portMatch = value.match(/:(\d{1,5})$/);
+  if (portMatch) {
+    const port = Number(portMatch[1]);
+    if (port < 1 || port > 65535) return null;
+  }
+  return value;
+}
+
+/**
+ * Derive the canonical public origin of this request from server-controlled
+ * host headers. The client-supplied Origin header is intentionally ignored
+ * here: it is only used for same-origin validation, never to build redirect
+ * links sent in verification or password-reset emails.
+ */
 export function deriveRequestOrigin(headers: Record<string, string | undefined>, isSecure: boolean): string {
-  const originHeader = headers['origin'];
-  if (originHeader) return originHeader;
-  const host = headers['x-forwarded-host'] || headers['host'];
-  if (!host) return 'http://localhost:5173';
-  const proto = headers['x-forwarded-proto'] || (isSecure ? 'https' : 'http');
+  const host = sanitizeHost(headers['host']) || sanitizeHost(headers['x-forwarded-host']);
+  if (!host) return '';
+  const forwardedProto = (headers['x-forwarded-proto'] || '').split(',')[0]?.trim().toLowerCase();
+  let proto = isSecure ? 'https' : 'http';
+  if (!isSecure && forwardedProto === 'https') proto = 'https';
+  // Production origins must never be downgraded to http.
+  if (process.env.NODE_ENV === 'production') proto = 'https';
   return `${proto}://${host}`;
+}
+
+function originMatchesRequest(origin: string, req: NormalizedRequest): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  if (parsed.username || parsed.password) return false;
+
+  const host = sanitizeHost(req.headers['host']) || sanitizeHost(req.headers['x-forwarded-host']);
+  if (!host) return false;
+  if (parsed.host.toLowerCase() !== host) return false;
+
+  const forwardedProto = (req.headers['x-forwarded-proto'] || '').split(',')[0]?.trim().toLowerCase();
+  const expectedProto = req.isSecure || forwardedProto === 'https' || process.env.NODE_ENV === 'production'
+    ? 'https:'
+    : 'http:';
+  if (parsed.protocol === expectedProto) return true;
+  // Local Vite preview runs with NODE_ENV=production while still served over
+  // http://127.0.0.1 or http://localhost. Permit that exact local origin only.
+  const hostname = parsed.hostname.toLowerCase();
+  return (
+    parsed.protocol === 'http:' &&
+    (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]')
+  );
 }
 
 export function isSameOriginRequest(req: NormalizedRequest): boolean {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
     return true;
   }
-  const origin = req.headers['origin'];
-  const host = req.headers['x-forwarded-host'] || req.headers['host'];
-  if (!origin) {
-    // Allow non-browser test clients / curl without Origin if Sec-Fetch-Site isn't cross-site
-    const secFetch = req.headers['sec-fetch-site'];
-    return secFetch !== 'cross-site';
-  }
-  if (!host) return false;
-  try {
-    const parsedOrigin = new URL(origin);
-    return parsedOrigin.host.toLowerCase() === host.toLowerCase();
-  } catch {
+  const secFetchSite = (req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site' || secFetchSite === 'same-site') {
     return false;
   }
+  const origin = (req.headers['origin'] || '').trim();
+  if (!origin) {
+    // State-changing requests without Origin are only accepted when the browser
+    // explicitly marks them same-origin. Non-browser clients must send Origin.
+    return secFetchSite === 'same-origin';
+  }
+  return originMatchesRequest(origin, req);
 }
 
+const FORBIDDEN_COOKIE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(';')) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
     const k = part.slice(0, eq).trim();
     const v = part.slice(eq + 1).trim();
-    if (k) {
-      try {
-        out[k] = decodeURIComponent(v);
-      } catch {
-        out[k] = v;
-      }
+    if (!k || FORBIDDEN_COOKIE_KEYS.has(k)) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
     }
   }
   return out;
@@ -164,6 +208,8 @@ export function jsonResponse(
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
       ...headers,
     },
     body,

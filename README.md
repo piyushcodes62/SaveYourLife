@@ -112,7 +112,7 @@ Open `http://127.0.0.1:5173`. With no Supabase environment configured, account e
 | `npm run preview` | Preview `dist/` locally |
 | `npm run typecheck` | `tsc --noEmit` for app and node configs |
 | `npm run lint` | ESLint across the project |
-| `npm test` | Run `tests/security.test.ts` (Node test runner) |
+| `npm test` | Run `node --test tests/*.test.ts` (server security, platform, handler, and client-logic tests) |
 
 ---
 
@@ -132,7 +132,7 @@ Deploy through Netlify's Git integration or Netlify CLI (`npx netlify-cli deploy
 
 ## Configuration & Documentation
 
-- **`ENVIRONMENT_VARIABLES.md` / `.env.example`** — Supabase, `RATE_LIMIT_PEPPER` (production-required), Upstash, optional Groq/USDA, Razorpay/pricing vars.
+- **`ENVIRONMENT_VARIABLES.md` / `.env.example`** — Supabase, `RATE_LIMIT_PEPPER` (production-required), Upstash, fail-closed rate-limit rules, `APP_ORIGIN`, optional Groq/USDA, Razorpay/pricing vars.
 - **`AUTHENTICATION_SETUP.md`** — Supabase Auth setup, email templates, SMTP, auth BFF actions, lockouts, anti-enumeration.
 - **`DATABASE_SCHEMA.md`** — all four migrations, tables, RLS policies, role-escalation trigger, lockout RPCs, cascades.
 - **`SUBSCRIPTION_ARCHITECTURE.md`** — Free/Pro limits, entitlement rules, payment activation gate, webhook idempotency, cancellation.

@@ -4,7 +4,7 @@
 
 > **Production target:** **Netlify** (`netlify.toml` + `netlify/functions/*.ts`) at https://saveyourlife-app.netlify.app (site `saveyourlife-app`, project `75a4b810-74fa-4f19-b350-ebe08d677b7c`).
 >
-> **Current status:** Local `typecheck`, `lint`, `test` (22/22), `build`, and `npm audit` (0 vulnerabilities) pass. The app is live on Netlify with the local demo sandbox and phone/SMS verification removed. Supabase project `saveyourlife-app` (West EU Ireland) is provisioned, all four migrations are applied, production env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_PEPPER`) are configured, and **77 live production checks passed on 2026-12-21** (60 end-to-end auth/data/RLS/deletion checks + 17 OTP/reset checks). Shared rate limiting/lockouts run on Supabase Postgres RPCs. **Signup rate-limit fix (2026-12-21):** because custom SMTP is absent and Supabase's default sender returned `429 over_email_send_rate_limit`, Netlify sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: `/api/auth?action=register` creates a confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login, test user cleaned up); password reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. **Not configured / remaining:** custom SMTP, Groq, USDA, Upstash (optional), and Razorpay (intentionally deferred — `PAYMENTS_ENABLED=false`, checkout returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro).
+> **Current status:** Local `typecheck`, `lint`, `test` (**59/59**: 22 baseline security + 16 server platform/auth + 12 server handlers + 9 client logic), `build`, and `npm audit` (0 vulnerabilities) pass in the working tree. The app is live on Netlify with the local demo sandbox and phone/SMS verification removed. Supabase project `saveyourlife-app` (West EU Ireland) is provisioned, all four migrations are applied, production env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_PEPPER`) are configured, and **77 live production checks passed on 2026-12-21** (60 end-to-end auth/data/RLS/deletion checks + 17 OTP/reset checks). Shared rate limiting/lockouts run on Supabase Postgres RPCs. **Hardening pass 2 (working tree, not yet committed/deployed):** production rate limiting now fails closed (`503 RATE_LIMIT_UNAVAILABLE`) with atomic Upstash Lua scripts and prefix-isolated Postgres keys, CSRF/Origin/Host checks and cookie/redirect handling hardened, provider outages mapped to generic `503`s, analytics/write endpoints fail closed on service errors, client auth state preserves last-known session/entitlements on transient failures, adolescent nutrition uses FAO/WHO/UNU equations with growth-safe floors, label parsing handles kJ/g sodium, local cache is pruned across accounts, outbox retry semantics are tightened, skip links/labels added, and minimal structured server logs added. **Signup rate-limit fix (2026-12-21):** because custom SMTP is absent and Supabase's default sender returned `429 over_email_send_rate_limit`, Netlify sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: `/api/auth?action=register` creates a confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login, test user cleaned up); password reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. **Not configured / remaining:** custom SMTP, Groq, USDA, Upstash (optional), `APP_ORIGIN`, external observability, and Razorpay (intentionally deferred — `PAYMENTS_ENABLED=false`, checkout returns `503 PAYMENTS_NOT_ACTIVATED` and never unlocks Pro).
 
 ---
 
@@ -12,7 +12,7 @@
 
 - [x] Run `npm run typecheck` (passes with 0 errors).
 - [x] Run `npm run lint` (passes with 0 errors/warnings).
-- [x] Run `npm test` (all tests pass — 22/22).
+- [x] Run `npm test` (all tests pass — 59/59 across `tests/security.test.ts`, `tests/server-platform.test.ts`, `tests/server-handlers.test.ts`, `tests/client-logic.test.ts`).
 - [x] Run `npm audit` (0 vulnerabilities, full tree and production dependencies).
 - [x] Run `npm run build` (`dist/` compiles cleanly).
 - [x] Confirm `.env`, `.env.local`, and `.env.*.local` are **not** tracked by Git.
@@ -32,9 +32,10 @@ See `ENVIRONMENT_VARIABLES.md` and `.env.example`. Never prefix server secrets w
 | `SUPABASE_ANON_KEY` | Required (live auth/data) | Public anon key |
 | `SUPABASE_SERVICE_ROLE_KEY` | Required for billing, account deletion, AI usage logging, analytics, admin metrics, Postgres lockouts | Server-only secret |
 | `RATE_LIMIT_PEPPER` | **Required in production** (`NODE_ENV=production`) | 32+ byte random secret; auth fails closed if missing |
-| `UPSTASH_REDIS_REST_URL` | Recommended (production) | Shared rate limiting; takes priority over Postgres RPC |
-| `UPSTASH_REDIS_REST_TOKEN` | Recommended (production) | Upstash bearer token (secret) |
+| `UPSTASH_REDIS_REST_URL` | Optional (production requires Upstash **or** Postgres RPC) | Shared rate limiting; takes priority over Postgres RPC; HTTPS required in production; partial/invalid config fails closed (`503 RATE_LIMIT_UNAVAILABLE`) |
+| `UPSTASH_REDIS_REST_TOKEN` | Optional (set with URL) | Upstash bearer token (secret) |
 | `TRUSTED_PROXY_IP_HEADER` | Optional | Only for a custom trusted reverse proxy; Netlify is auto-detected |
+| `APP_ORIGIN` (or `PUBLIC_APP_URL`) | Optional (recommended; not configured yet) | Canonical public origin for auth email/reset redirect links; other origins are rejected |
 | `GROQ_API_KEY` | Optional | Live AI Coach via `/api/coach` (falls back to Smart Local Coach) |
 | `USDA_API_KEY` | Optional | USDA proxy via `/api/food` (`DEMO_KEY` rejected); falls back to OFF + Local DB |
 | `PRO_MONTHLY_PRICE_INR` / `PRO_ANNUAL_PRICE_INR` | Optional | Defaults `29` / `199` |

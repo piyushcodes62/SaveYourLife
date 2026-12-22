@@ -1,11 +1,19 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { RateLimitUnavailableError } from './errors.ts';
+import { logServerEvent } from './log.ts';
 
 // ---------------------------------------------------------------------------
 // Server-side Rate Limiter & Temporary Lockout Engine
 // Backends (selected automatically in priority order):
 //   1. Upstash Redis REST API (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN)
 //   2. Supabase Postgres RPC (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY -> check_rate_limit)
-//   3. Process-memory sliding window + lockout map (dev, single-instance, tests)
+//   3. Process-memory sliding window + lockout map (local dev / tests only)
+//
+// Production rules:
+//   - Persistent distributed backends are REQUIRED.
+//   - Any backend outage/error fails CLOSED by throwing RateLimitUnavailableError
+//     (handlers translate this into HTTP 503 RATE_LIMIT_UNAVAILABLE).
+//   - Memory fallback is never used in production.
 // ---------------------------------------------------------------------------
 
 export interface RateLimitResult {
@@ -17,6 +25,8 @@ export interface RateLimitResult {
 
 export interface RateLimitStore {
   incrementWindow(key: string, windowSeconds: number, limit: number): Promise<RateLimitResult>;
+  /** Best-effort rollback of a just-consumed window slot (e.g. paid AI call failed before completion). */
+  releaseWindow(key: string): Promise<void>;
   checkAndSetCooldown(key: string, cooldownSeconds: number): Promise<RateLimitResult>;
   recordFailureAndCheckLockout(
     key: string,
@@ -27,6 +37,8 @@ export interface RateLimitStore {
   isLockedOut(key: string): Promise<RateLimitResult>;
   clearFailures(key: string): Promise<void>;
 }
+
+type FetchLike = typeof fetch;
 
 interface MemoryBucket {
   count: number;
@@ -85,6 +97,17 @@ export class MemoryRateLimitStore implements RateLimitStore {
     };
   }
 
+  async releaseWindow(key: string): Promise<void> {
+    const now = this.nowFn();
+    const existing = this.windows.get(key);
+    if (!existing || existing.resetAt <= now) return;
+    if (existing.count <= 1) {
+      this.windows.delete(key);
+    } else {
+      existing.count -= 1;
+    }
+  }
+
   async checkAndSetCooldown(key: string, cooldownSeconds: number): Promise<RateLimitResult> {
     this.pruneIfNeeded();
     const now = this.nowFn();
@@ -124,7 +147,9 @@ export class MemoryRateLimitStore implements RateLimitStore {
     this.pruneIfNeeded();
     const now = this.nowFn();
     let st = this.failures.get(key);
-    if (!st || (st.windowResetAt <= now && st.lockedUntil <= now)) {
+    // A completed lockout or an expired failure window starts a fresh series.
+    const lockoutFinished = Boolean(st && st.lockedUntil > 0 && st.lockedUntil <= now);
+    if (!st || lockoutFinished || (st.windowResetAt <= now && st.lockedUntil <= now)) {
       st = { failures: 1, windowResetAt: now + windowSeconds * 1000, lockedUntil: 0 };
       this.failures.set(key, st);
       return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, maxFailures - 1) };
@@ -159,21 +184,101 @@ export class MemoryRateLimitStore implements RateLimitStore {
   }
 }
 
-class UpstashRedisStore implements RateLimitStore {
+/**
+ * Fail-closed store used when production is missing a persistent backend
+ * configuration. Every operation throws so callers return HTTP 503 instead of
+ * silently degrading to per-instance memory limits.
+ */
+export class UnavailableRateLimitStore implements RateLimitStore {
+  incrementWindow(): Promise<RateLimitResult> {
+    return Promise.reject(new RateLimitUnavailableError('No persistent rate limit backend is configured in production.'));
+  }
+  releaseWindow(): Promise<void> {
+    return Promise.reject(new RateLimitUnavailableError('No persistent rate limit backend is configured in production.'));
+  }
+  checkAndSetCooldown(): Promise<RateLimitResult> {
+    return Promise.reject(new RateLimitUnavailableError('No persistent rate limit backend is configured in production.'));
+  }
+  recordFailureAndCheckLockout(): Promise<RateLimitResult> {
+    return Promise.reject(new RateLimitUnavailableError('No persistent rate limit backend is configured in production.'));
+  }
+  isLockedOut(): Promise<RateLimitResult> {
+    return Promise.reject(new RateLimitUnavailableError('No persistent rate limit backend is configured in production.'));
+  }
+  clearFailures(): Promise<void> {
+    return Promise.reject(new RateLimitUnavailableError('No persistent rate limit backend is configured in production.'));
+  }
+}
+
+// Atomic Redis Lua scripts: each operation is evaluated in a single round trip
+// so concurrent serverless instances cannot race between INCR/EXPIRE/TTL/SET.
+const LUA_INCREMENT_WINDOW = `
+local count = redis.call('INCR', KEYS[1])
+local ttl = redis.call('TTL', KEYS[1])
+if count == 1 or ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {count, ttl}
+`;
+
+const LUA_SET_COOLDOWN = `
+local ok = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1])
+if ok then
+  return {1, tonumber(ARGV[1])}
+end
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {0, ttl}
+`;
+
+const LUA_RELEASE_WINDOW = `
+local c = tonumber(redis.call('GET', KEYS[1]) or '0')
+if c <= 1 then
+  redis.call('DEL', KEYS[1])
+else
+  redis.call('DECR', KEYS[1])
+end
+return 1
+`;
+
+const LUA_RECORD_FAILURE = `
+local lockTtl = redis.call('TTL', KEYS[2])
+if lockTtl > 0 then
+  return {0, lockTtl, 0, 1}
+end
+local count = redis.call('INCR', KEYS[1])
+local ttl = redis.call('TTL', KEYS[1])
+if count == 1 or ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+if count >= tonumber(ARGV[2]) then
+  redis.call('SET', KEYS[2], '1', 'EX', ARGV[3])
+  redis.call('DEL', KEYS[1])
+  return {0, tonumber(ARGV[3]), 0, 1}
+end
+return {1, 0, math.max(0, tonumber(ARGV[2]) - count), 0}
+`;
+
+export class UpstashRedisStore implements RateLimitStore {
   private url: string;
   private token: string;
-  private fallback = new MemoryRateLimitStore();
+  private fetchFn: FetchLike;
 
-  constructor(url: string, token: string) {
+  constructor(url: string, token: string, fetchFn: FetchLike = fetch) {
     this.url = url.replace(/\/$/, '');
     this.token = token;
+    this.fetchFn = fetchFn;
   }
 
-  private async exec(commands: (string | number)[][]): Promise<unknown[] | null> {
+  private async exec(commands: (string | number)[][]): Promise<unknown[]> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
     try {
-      const res = await fetch(`${this.url}/pipeline`, {
+      const res = await this.fetchFn(`${this.url}/pipeline`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.token}`,
@@ -182,33 +287,46 @@ class UpstashRedisStore implements RateLimitStore {
         body: JSON.stringify(commands),
         signal: controller.signal,
       });
-      if (!res.ok) return null;
-      const json = (await res.json()) as { result?: unknown }[];
-      return json.map((item) => item.result);
-    } catch {
-      return null;
+      if (!res.ok) {
+        throw new RateLimitUnavailableError(`Upstash rate limit backend returned HTTP ${res.status}.`);
+      }
+      const json: unknown = await res.json();
+      if (!Array.isArray(json) || json.length !== commands.length) {
+        throw new RateLimitUnavailableError('Upstash rate limit backend returned an invalid pipeline response.');
+      }
+      return json.map((item) => {
+        if (!item || typeof item !== 'object' || 'error' in item) {
+          throw new RateLimitUnavailableError('Upstash rate limit backend reported a command error.');
+        }
+        return (item as { result?: unknown }).result;
+      });
+    } catch (err) {
+      if (err instanceof RateLimitUnavailableError) throw err;
+      throw new RateLimitUnavailableError('Upstash rate limit backend is unreachable.');
     } finally {
       clearTimeout(timer);
     }
   }
 
+  private async evalScript(script: string, keys: string[], args: (string | number)[]): Promise<unknown> {
+    const res = await this.exec([['EVAL', script, String(keys.length), ...keys, ...args]]);
+    return res[0];
+  }
+
   async incrementWindow(key: string, windowSeconds: number, limit: number): Promise<RateLimitResult> {
-    const k = `syl:rl:${key}`;
-    const res = await this.exec([
-      ['INCR', k],
-      ['TTL', k],
-    ]);
-    if (!res) return this.fallback.incrementWindow(key, windowSeconds, limit);
-    const count = Number(res[0] ?? 1);
-    let ttl = Number(res[1] ?? -1);
-    if (count === 1 || ttl < 0) {
-      await this.exec([['EXPIRE', k, windowSeconds]]);
-      ttl = windowSeconds;
+    const result = await this.evalScript(LUA_INCREMENT_WINDOW, [`syl:rl:${key}`], [windowSeconds]);
+    if (!Array.isArray(result) || result.length < 2) {
+      throw new RateLimitUnavailableError('Upstash rate limit backend returned an invalid counter result.');
+    }
+    const count = Number(result[0]);
+    const ttl = Number(result[1]);
+    if (!Number.isFinite(count) || !Number.isFinite(ttl)) {
+      throw new RateLimitUnavailableError('Upstash rate limit backend returned non-numeric counter data.');
     }
     if (count > limit) {
       return {
         allowed: false,
-        retryAfterSeconds: Math.max(1, ttl),
+        retryAfterSeconds: Math.max(1, Math.ceil(ttl)),
         remaining: 0,
         reason: 'rate_limit',
       };
@@ -216,27 +334,38 @@ class UpstashRedisStore implements RateLimitStore {
     return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, limit - count) };
   }
 
+  async releaseWindow(key: string): Promise<void> {
+    await this.evalScript(LUA_RELEASE_WINDOW, [`syl:rl:${key}`], []);
+  }
+
   async checkAndSetCooldown(key: string, cooldownSeconds: number): Promise<RateLimitResult> {
-    const k = `syl:cd:${key}`;
-    const res = await this.exec([
-      ['SET', k, '1', 'NX', 'EX', cooldownSeconds],
-      ['TTL', k],
-    ]);
-    if (!res) return this.fallback.checkAndSetCooldown(key, cooldownSeconds);
-    if (res[0] === 'OK') {
+    const result = await this.evalScript(LUA_SET_COOLDOWN, [`syl:cd:${key}`], [cooldownSeconds]);
+    if (!Array.isArray(result) || result.length < 2) {
+      throw new RateLimitUnavailableError('Upstash rate limit backend returned an invalid cooldown result.');
+    }
+    const acquired = Number(result[0]) === 1;
+    const ttl = Number(result[1]);
+    if (!Number.isFinite(ttl) || ttl < 0) {
+      throw new RateLimitUnavailableError('Upstash rate limit backend returned an invalid cooldown TTL.');
+    }
+    if (acquired) {
       return { allowed: true, retryAfterSeconds: 0, remaining: 1 };
     }
-    const ttl = Math.max(1, Number(res[1] ?? cooldownSeconds));
-    return { allowed: false, retryAfterSeconds: ttl, remaining: 0, reason: 'cooldown' };
+    return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(ttl)), remaining: 0, reason: 'cooldown' };
   }
 
   async isLockedOut(key: string): Promise<RateLimitResult> {
-    const lockKey = `syl:lk:${key}`;
-    const res = await this.exec([['TTL', lockKey]]);
-    if (!res) return this.fallback.isLockedOut(key);
-    const ttl = Number(res[0] ?? -1);
+    const res = await this.exec([['TTL', `syl:lk:${key}`]]);
+    const ttl = Number(res[0]);
+    if (!Number.isFinite(ttl)) {
+      throw new RateLimitUnavailableError('Upstash rate limit backend returned an invalid lockout TTL.');
+    }
     if (ttl > 0) {
-      return { allowed: false, retryAfterSeconds: ttl, remaining: 0, reason: 'lockout' };
+      return { allowed: false, retryAfterSeconds: Math.max(1, ttl), remaining: 0, reason: 'lockout' };
+    }
+    if (ttl === -1) {
+      // A lock key without an expiry is treated as an active lock (fail closed).
+      return { allowed: false, retryAfterSeconds: 60, remaining: 0, reason: 'lockout' };
     }
     return { allowed: true, retryAfterSeconds: 0, remaining: 1 };
   }
@@ -247,28 +376,29 @@ class UpstashRedisStore implements RateLimitStore {
     windowSeconds: number,
     lockoutSeconds: number,
   ): Promise<RateLimitResult> {
-    const failKey = `syl:fl:${key}`;
-    const lockKey = `syl:lk:${key}`;
-    const res = await this.exec([
-      ['INCR', failKey],
-      ['TTL', failKey],
-    ]);
-    if (!res) {
-      return this.fallback.recordFailureAndCheckLockout(key, maxFailures, windowSeconds, lockoutSeconds);
+    const result = await this.evalScript(
+      LUA_RECORD_FAILURE,
+      [`syl:fl:${key}`, `syl:lk:${key}`],
+      [windowSeconds, maxFailures, lockoutSeconds],
+    );
+    if (!Array.isArray(result) || result.length < 4) {
+      throw new RateLimitUnavailableError('Upstash rate limit backend returned an invalid failure result.');
     }
-    const count = Number(res[0] ?? 1);
-    const ttl = Number(res[1] ?? -1);
-    if (count === 1 || ttl < 0) {
-      await this.exec([['EXPIRE', failKey, windowSeconds]]);
+    const allowed = Number(result[0]) === 1;
+    const retry = Number(result[1]);
+    const remaining = Number(result[2]);
+    const locked = Number(result[3]) === 1;
+    if (!Number.isFinite(retry) || !Number.isFinite(remaining)) {
+      throw new RateLimitUnavailableError('Upstash rate limit backend returned non-numeric failure data.');
     }
-    if (count >= maxFailures) {
-      await this.exec([['SET', lockKey, '1', 'EX', lockoutSeconds]]);
-      return { allowed: false, retryAfterSeconds: lockoutSeconds, remaining: 0, reason: 'lockout' };
+    if (allowed) {
+      return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, remaining) };
     }
     return {
-      allowed: true,
-      retryAfterSeconds: 0,
-      remaining: Math.max(0, maxFailures - count),
+      allowed: false,
+      retryAfterSeconds: Math.max(1, retry || lockoutSeconds),
+      remaining: 0,
+      reason: locked ? 'lockout' : 'rate_limit',
     };
   }
 
@@ -277,25 +407,25 @@ class UpstashRedisStore implements RateLimitStore {
       ['DEL', `syl:fl:${key}`],
       ['DEL', `syl:lk:${key}`],
     ]);
-    await this.fallback.clearFailures(key);
   }
 }
 
-class SupabasePgRateLimitStore implements RateLimitStore {
+export class SupabasePgRateLimitStore implements RateLimitStore {
   private url: string;
   private serviceKey: string;
-  private fallback = new MemoryRateLimitStore();
+  private fetchFn: FetchLike;
 
-  constructor(url: string, serviceKey: string) {
+  constructor(url: string, serviceKey: string, fetchFn: FetchLike = fetch) {
     this.url = url.replace(/\/$/, '');
     this.serviceKey = serviceKey;
+    this.fetchFn = fetchFn;
   }
 
-  private async rpc<T>(fn: string, body: Record<string, unknown>): Promise<T[] | null> {
+  private async rpc<T>(fn: string, body: Record<string, unknown>, allowEmpty = false): Promise<T[]> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
     try {
-      const res = await fetch(`${this.url}/rest/v1/rpc/${fn}`, {
+      const res = await this.fetchFn(`${this.url}/rest/v1/rpc/${fn}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -305,39 +435,99 @@ class SupabasePgRateLimitStore implements RateLimitStore {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-      if (!res.ok) return null;
-      const parsed: unknown = await res.json();
-      return Array.isArray(parsed) ? (parsed as T[]) : null;
-    } catch {
-      return null;
+      if (!res.ok) {
+        throw new RateLimitUnavailableError(`Supabase rate limit RPC ${fn} returned HTTP ${res.status}.`);
+      }
+      const text = await res.text();
+      if (!text.trim()) {
+        if (allowEmpty) return [];
+        throw new RateLimitUnavailableError(`Supabase rate limit RPC ${fn} returned an empty response.`);
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new RateLimitUnavailableError(`Supabase rate limit RPC ${fn} returned invalid JSON.`);
+      }
+      if (parsed == null) {
+        if (allowEmpty) return [];
+        throw new RateLimitUnavailableError(`Supabase rate limit RPC ${fn} returned no data.`);
+      }
+      if (!Array.isArray(parsed)) {
+        throw new RateLimitUnavailableError(`Supabase rate limit RPC ${fn} returned an unexpected payload.`);
+      }
+      return parsed as T[];
+    } catch (err) {
+      if (err instanceof RateLimitUnavailableError) throw err;
+      throw new RateLimitUnavailableError('Supabase rate limit backend is unreachable.');
     } finally {
       clearTimeout(timer);
     }
   }
 
-  private async rpcLimit(key: string, windowSec: number, limit: number): Promise<RateLimitResult | null> {
+  private async rpcLimit(key: string, windowSec: number, limit: number): Promise<RateLimitResult> {
     const rows = await this.rpc<{ allowed?: boolean; retry_after_sec?: number; remaining?: number }>(
       'check_rate_limit',
       { p_key: key, p_window_sec: windowSec, p_limit: limit },
     );
-    const row = rows?.[0];
-    if (!row || typeof row.allowed !== 'boolean') return null;
+    const row = rows[0];
+    if (!row || typeof row.allowed !== 'boolean') {
+      throw new RateLimitUnavailableError('Supabase rate limit RPC returned an invalid row.');
+    }
+    const retry = Number(row.retry_after_sec ?? 0);
+    const remaining = Number(row.remaining ?? 0);
+    if (!Number.isFinite(retry) || !Number.isFinite(remaining)) {
+      throw new RateLimitUnavailableError('Supabase rate limit RPC returned non-numeric data.');
+    }
     return {
       allowed: row.allowed,
-      retryAfterSeconds: Number(row.retry_after_sec ?? 0),
-      remaining: Number(row.remaining ?? 0),
-      reason: row.allowed ? undefined : 'rate_limit',
+      retryAfterSeconds: row.allowed ? 0 : Math.max(1, retry),
+      remaining: row.allowed ? Math.max(0, remaining) : 0,
+      ...(row.allowed ? {} : { reason: 'rate_limit' as const }),
     };
   }
 
   async incrementWindow(key: string, windowSeconds: number, limit: number): Promise<RateLimitResult> {
-    const res = await this.rpcLimit(`rl:${key}`, windowSeconds, limit);
-    return res ?? this.fallback.incrementWindow(key, windowSeconds, limit);
+    return this.rpcLimit(`rl:${key}`, windowSeconds, limit);
+  }
+
+  async releaseWindow(key: string): Promise<void> {
+    const fullKey = `rl:${key}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const headers = {
+      'Content-Type': 'application/json',
+      apikey: this.serviceKey,
+      Authorization: `Bearer ${this.serviceKey}`,
+    };
+    try {
+      const res = await this.fetchFn(
+        `${this.url}/rest/v1/auth_rate_limits?key=eq.${encodeURIComponent(fullKey)}&select=count`,
+        { method: 'GET', headers, signal: controller.signal },
+      );
+      if (!res.ok) return;
+      const rows = (await res.json()) as { count?: number }[];
+      const count = Array.isArray(rows) && rows[0] && typeof rows[0].count === 'number' ? rows[0].count : 0;
+      if (count <= 1) {
+        await this.fetchFn(
+          `${this.url}/rest/v1/auth_rate_limits?key=eq.${encodeURIComponent(fullKey)}`,
+          { method: 'DELETE', headers, signal: controller.signal },
+        );
+      } else {
+        await this.fetchFn(
+          `${this.url}/rest/v1/auth_rate_limits?key=eq.${encodeURIComponent(fullKey)}`,
+          { method: 'PATCH', headers: { ...headers, Prefer: 'return=minimal' }, body: JSON.stringify({ count: count - 1 }), signal: controller.signal },
+        );
+      }
+    } catch {
+      // Rollback is best-effort; the original failure response still stands.
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async checkAndSetCooldown(key: string, cooldownSeconds: number): Promise<RateLimitResult> {
     const res = await this.rpcLimit(`cd:${key}`, cooldownSeconds, 1);
-    if (!res) return this.fallback.checkAndSetCooldown(key, cooldownSeconds);
     return res.allowed ? res : { ...res, reason: 'cooldown' };
   }
 
@@ -345,14 +535,15 @@ class SupabasePgRateLimitStore implements RateLimitStore {
     const rows = await this.rpc<{ locked?: boolean; retry_after_sec?: number }>('check_lockout', {
       p_key: `fl:${key}`,
     });
-    const row = rows?.[0];
+    const row = rows[0];
     if (!row || typeof row.locked !== 'boolean') {
-      return this.fallback.isLockedOut(key);
+      throw new RateLimitUnavailableError('Supabase lockout RPC returned an invalid row.');
     }
     if (row.locked) {
+      const retry = Number(row.retry_after_sec ?? 1);
       return {
         allowed: false,
-        retryAfterSeconds: Math.max(1, Number(row.retry_after_sec ?? 1)),
+        retryAfterSeconds: Math.max(1, Number.isFinite(retry) ? retry : 1),
         remaining: 0,
         reason: 'lockout',
       };
@@ -375,37 +566,77 @@ class SupabasePgRateLimitStore implements RateLimitStore {
         p_lockout_sec: lockoutSeconds,
       },
     );
-    const row = rows?.[0];
+    const row = rows[0];
     if (!row || typeof row.allowed !== 'boolean') {
-      return this.fallback.recordFailureAndCheckLockout(key, maxFailures, windowSeconds, lockoutSeconds);
+      throw new RateLimitUnavailableError('Supabase auth-failure RPC returned an invalid row.');
+    }
+    const retry = Number(row.retry_after_sec ?? lockoutSeconds);
+    const remaining = Number(row.remaining ?? 0);
+    if (!Number.isFinite(retry) || !Number.isFinite(remaining)) {
+      throw new RateLimitUnavailableError('Supabase auth-failure RPC returned non-numeric data.');
     }
     if (row.allowed) {
-      return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, Number(row.remaining ?? 0)) };
+      return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, remaining) };
     }
     return {
       allowed: false,
-      retryAfterSeconds: Math.max(1, Number(row.retry_after_sec ?? lockoutSeconds)),
+      retryAfterSeconds: Math.max(1, retry),
       remaining: 0,
       reason: 'lockout',
     };
   }
 
   async clearFailures(key: string): Promise<void> {
-    await this.rpc('clear_auth_lockout', { p_key: `fl:${key}` });
-    await this.fallback.clearFailures(key);
+    await this.rpc('clear_auth_lockout', { p_key: `fl:${key}` }, true);
   }
 }
 
+function isValidBackendUrl(raw: string, allowLocalHttp: boolean): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return false;
+    if (url.protocol === 'https:') return true;
+    if (url.protocol !== 'http:' || !allowLocalHttp) return false;
+    const host = url.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+const loggedStoreIssues = new Set<string>();
+
+function unavailableStore(reason: string): RateLimitStore {
+  if (!loggedStoreIssues.has(reason)) {
+    loggedStoreIssues.add(reason);
+    logServerEvent('warn', 'rate_limit_store_unavailable', { reason });
+  }
+  return new UnavailableRateLimitStore();
+}
+
 export function getRateLimitStore(): RateLimitStore {
+  const isProd = process.env.NODE_ENV === 'production';
   const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
-  if (upstashUrl && upstashToken) {
+  if (upstashUrl || upstashToken) {
+    // Partial or invalid Upstash configuration fails closed rather than
+    // silently changing backend behaviour between deployments.
+    if (!upstashUrl || !upstashToken || !isValidBackendUrl(upstashUrl, !isProd)) {
+      return unavailableStore('upstash_invalid_config');
+    }
     return new UpstashRedisStore(upstashUrl, upstashToken);
   }
   const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const supaSrKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (supaUrl && supaSrKey) {
+    if (!isValidBackendUrl(supaUrl, !isProd)) {
+      return unavailableStore('supabase_url_invalid');
+    }
     return new SupabasePgRateLimitStore(supaUrl, supaSrKey);
+  }
+  if (isProd) {
+    // Never silently downgrade production to per-instance memory limits.
+    return unavailableStore('no_persistent_backend');
   }
   const g = globalThis as Record<string, unknown>;
   if (!g[MEMORY_GLOBAL_KEY]) {
@@ -419,7 +650,7 @@ let processFallbackPepper: string | null = null;
 export function hashIdentifier(value: string): string {
   const configured = process.env.RATE_LIMIT_PEPPER?.trim();
   if (!configured && process.env.NODE_ENV === 'production') {
-    throw new Error('RATE_LIMIT_PEPPER must be configured in production.');
+    throw new RateLimitUnavailableError('RATE_LIMIT_PEPPER must be configured in production.');
   }
   if (!configured && !processFallbackPepper) {
     processFallbackPepper = randomBytes(32).toString('hex');
@@ -438,6 +669,6 @@ export const AUTH_POLICIES = {
   resendVerification: { ipLimit: 6, ipWindowSec: 900, idLimit: 3, idWindowSec: 900, cooldownSec: 60 },
   forgotPassword: { ipLimit: 6, ipWindowSec: 900, idLimit: 3, idWindowSec: 900, cooldownSec: 60 },
   resetPassword: { ipLimit: 10, ipWindowSec: 900, maxFailures: 5, failureWindowSec: 900, lockoutSec: 900 },
-  coach: { ipLimit: 20, ipWindowSec: 600 },
+  coach: { ipLimit: 20, ipWindowSec: 600, statusIpLimit: 60, statusIpWindowSec: 600 },
   food: { ipLimit: 40, ipWindowSec: 300 },
 } as const;

@@ -104,6 +104,17 @@ export function buildSafeRedirectUrl(origin: string, searchParams: string): stri
     if (parsed.protocol === 'http:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
       return undefined;
     }
+    // When an explicit public app origin is configured, only that origin may
+    // receive auth redirect links (never an arbitrary Host header value).
+    const configured = (process.env.APP_ORIGIN || process.env.PUBLIC_APP_URL || '').trim();
+    if (configured) {
+      try {
+        const allowed = new URL(configured);
+        if (allowed.origin !== parsed.origin) return undefined;
+      } catch {
+        return undefined;
+      }
+    }
     const cleanQuery = searchParams.startsWith('?') ? searchParams : `?${searchParams}`;
     return `${parsed.origin}/${cleanQuery}`;
   } catch {
@@ -113,5 +124,10 @@ export function buildSafeRedirectUrl(origin: string, searchParams: string): stri
 
 export function sanitizeSearchQuery(raw: unknown, maxLen = 80): string {
   if (typeof raw !== 'string') return '';
-  return stripControlChars(raw).trim().slice(0, maxLen);
+  // Allow letters (any language, including combining marks), digits, whitespace and common food-name punctuation only.
+  const cleaned = stripControlChars(raw)
+    .replace(/[^\p{L}\p{M}\p{N}\s&'\-.,/%+()]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, maxLen).trim();
 }

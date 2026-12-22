@@ -2,7 +2,8 @@ import type { ActivityLevel, Goal, Profile, Sex, TrackType } from './types';
 
 // ---------------------------------------------------------------------------
 // Official Clinical & Sports Nutrition Formulas
-// - BMR: Mifflin-St Jeor Equation (1990) — Academy of Nutrition & Dietetics
+// - BMR (adults 18+): Mifflin-St Jeor Equation (1990) — Academy of Nutrition & Dietetics
+// - BMR (ages 12–17): FAO/WHO/UNU (1985) weight-based adolescent equations
 // - TDEE: BMR × FAO/WHO/UNU Physical Activity Level (PAL)
 // - Macros: AMDR (Acceptable Macronutrient Distribution Ranges) & ISSN
 // - Fiber: National Academies (IOM) DRI — 14 g per 1,000 kcal
@@ -21,6 +22,7 @@ export interface MacroTargets {
   fiber: number;
   sugarLimit: number;
   sodiumLimit: number;
+  sodiumOptimal: number;
   waterMl: number;
   steps: number;
   bmi: number;
@@ -38,6 +40,27 @@ const PAL_FACTORS: Record<ActivityLevel, number> = {
   athlete: 1.9,
 };
 
+function computeBmrRaw(
+  sex: Sex,
+  age: number,
+  heightCm: number,
+  weightKg: number,
+): { bmrRaw: number; equation: string } {
+  if (age < 18) {
+    // FAO/WHO/UNU (1985) equations for adolescents aged 10–18 years.
+    // "other" uses the midpoint of the male and female equations.
+    const male = 17.5 * weightKg + 651;
+    const female = 12.2 * weightKg + 746;
+    const bmrRaw = sex === 'male' ? male : sex === 'female' ? female : (male + female) / 2;
+    return { bmrRaw, equation: 'FAO/WHO/UNU adolescent (10-18y)' };
+  }
+  const sexOffset = sex === 'male' ? 5 : sex === 'female' ? -161 : -78;
+  return {
+    bmrRaw: 10 * weightKg + 6.25 * heightCm - 5 * age + sexOffset,
+    equation: 'Mifflin-St Jeor',
+  };
+}
+
 export function computeTargets(input: {
   sex: Sex;
   age: number;
@@ -54,10 +77,10 @@ export function computeTargets(input: {
   const activity = (input.activityLevel as ActivityLevel) in PAL_FACTORS
     ? (input.activityLevel as ActivityLevel)
     : 'moderate';
+  const isAdolescent = age < 18;
 
-  // 1. Mifflin-St Jeor BMR
-  const sexOffset = sex === 'male' ? 5 : sex === 'female' ? -161 : -78;
-  const bmrRaw = 10 * weightKg + 6.25 * heightCm - 5 * age + sexOffset;
+  // 1. BMR (Mifflin-St Jeor for adults; FAO/WHO/UNU for ages 12-17)
+  const { bmrRaw, equation } = computeBmrRaw(sex, age, heightCm, weightKg);
   const bmr = Math.round(bmrRaw);
 
   // 2. TDEE via PAL multiplier (+150 kcal structured resistance training allowance for gym track if sedentary/light)
@@ -68,10 +91,19 @@ export function computeTargets(input: {
   }
   const tdee = Math.round(tdeeRaw);
 
-  // 3. Goal calorie adjustment with clinical minimum floors (1200 F / 1500 M / 1350 Other)
-  const minFloor = sex === 'male' ? 1500 : sex === 'female' ? 1200 : 1350;
+  // 3. Goal calorie adjustment with safety floors. Adolescents get a smaller
+  // deficit (still growing) and higher minimum intakes (1,600 / 1,800 kcal).
+  const minFloor = isAdolescent
+    ? age <= 14
+      ? 1600
+      : 1800
+    : sex === 'male'
+      ? 1500
+      : sex === 'female'
+        ? 1200
+        : 1350;
   let calories = tdeeRaw;
-  if (goal === 'lose') calories = tdeeRaw - 500; // ~0.45 kg / week
+  if (goal === 'lose') calories = tdeeRaw - (isAdolescent ? 250 : 500); // ~0.45 kg / week for adults
   else if (goal === 'gain') calories = tdeeRaw + 300; // lean surplus
   calories = Math.max(minFloor, Math.round(calories / 10) * 10);
 
@@ -99,7 +131,8 @@ export function computeTargets(input: {
   // 7. Micronutrient & Daily Guidelines (IOM / WHO / AHA / EFSA)
   const fiber = Math.max(20, Math.round((calories / 1000) * 14)); // IOM: 14g per 1,000 kcal
   const sugarLimit = Math.round((calories * 0.1) / 4); // WHO: <10% energy from free sugars
-  const sodiumLimit = 2300; // AHA / WHO: 2,300 mg/day
+  const sodiumLimit = 2300; // AHA / WHO: 2,300 mg/day upper limit
+  const sodiumOptimal = 1500; // AHA: ideal intake closer to 1,500 mg/day
   const waterMl = Math.round((weightKg * 35 + (trackType === 'gym' ? 500 : 0)) / 50) * 50; // EFSA 35ml/kg
 
   // 8. Daily Step Goal
@@ -126,13 +159,14 @@ export function computeTargets(input: {
     fiber,
     sugarLimit,
     sodiumLimit,
+    sodiumOptimal,
     waterMl,
     steps,
     bmi,
     bmiCategory,
     healthyWeightRangeKg,
     proteinPerKg: Math.round((protein / weightKg) * 10) / 10,
-    formulaNote: `Mifflin-St Jeor BMR (${bmr} kcal) × ${pal} PAL = ${tdee} kcal TDEE`,
+    formulaNote: `${equation} BMR (${bmr} kcal) × ${pal} PAL = ${tdee} kcal TDEE`,
   };
 }
 
@@ -148,11 +182,20 @@ export function computeTargetsFromProfile(profile: Profile | null): MacroTargets
   });
 }
 
+/**
+ * Informational daily energy-expenditure estimate: 24h resting energy (BMR,
+ * using the same adult/adolescent equation as targets) plus walking energy for
+ * logged steps and user-logged workout calories. It intentionally excludes a
+ * separate generic NEAT multiplier so logged steps are not double-counted.
+ */
 export function estimateCaloriesBurned(profile: Profile | null, steps: number, workoutBurn = 0): number | null {
   if (!profile?.weight_kg || !profile.age || !profile.height_cm || !profile.sex) return null;
-  const sexOffset = profile.sex === 'male' ? 5 : profile.sex === 'female' ? -161 : -78;
-  const bmr = 10 * profile.weight_kg + 6.25 * profile.height_cm - 5 * profile.age + sexOffset;
-  const neat = bmr * 0.2; // non-exercise baseline thermogenesis
-  const walkingCalories = steps * profile.weight_kg * 0.0005;
-  return Math.round(bmr + neat + walkingCalories + workoutBurn);
+  const age = Math.max(12, Math.min(100, Number(profile.age) || 28));
+  const heightCm = Math.max(100, Math.min(240, Number(profile.height_cm) || 170));
+  const weightKg = Math.max(30, Math.min(280, Number(profile.weight_kg) || 70));
+  const { bmrRaw } = computeBmrRaw(profile.sex, age, heightCm, weightKg);
+  const safeSteps = Number.isFinite(steps) ? Math.max(0, Math.min(200000, steps)) : 0;
+  const safeWorkoutBurn = Number.isFinite(workoutBurn) ? Math.max(0, Math.min(20000, workoutBurn)) : 0;
+  const walkingCalories = safeSteps * weightKg * 0.0005;
+  return Math.round(bmrRaw + walkingCalories + safeWorkoutBurn);
 }

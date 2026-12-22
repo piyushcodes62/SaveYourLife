@@ -16,6 +16,7 @@ import {
 } from './supabaseServer.ts';
 import { resolveUserEntitlements } from './entitlements.ts';
 import { stripControlChars } from './validation.ts';
+import { isRateLimitUnavailableError, rateLimitUnavailableResponse } from './errors.ts';
 
 interface CoachMessageInput {
   role: 'user' | 'assistant';
@@ -106,7 +107,7 @@ async function getTodayAiUsageCount(
   userId: string | null,
   userJwt: string | undefined,
   fetchFn: FetchLike,
-): Promise<number> {
+): Promise<number | null> {
   if (!config || !userId || !userJwt) return 0;
   const todayUtc = new Date().toISOString().slice(0, 10);
   const res = await callSupabaseRest<{ id: string }[]>(
@@ -115,7 +116,8 @@ async function getTodayAiUsageCount(
     { method: 'GET', userJwt, useServiceRole: Boolean(config.serviceRoleKey) },
     fetchFn,
   );
-  return res.ok && Array.isArray(res.data) ? res.data.length : 0;
+  if (!res.ok || !Array.isArray(res.data)) return null;
+  return res.data.length;
 }
 
 async function recordAiUsage(
@@ -165,6 +167,18 @@ export async function handleCoachRequest(
   req: NormalizedRequest,
   deps: CoachDeps = {},
 ): Promise<NormalizedResponse> {
+  try {
+    return await handleCoachRequestInner(req, deps);
+  } catch (err) {
+    if (isRateLimitUnavailableError(err)) return rateLimitUnavailableResponse();
+    throw err;
+  }
+}
+
+async function handleCoachRequestInner(
+  req: NormalizedRequest,
+  deps: CoachDeps = {},
+): Promise<NormalizedResponse> {
   if (!isSameOriginRequest(req)) {
     return jsonResponse(403, { error: 'Cross-origin request rejected.' });
   }
@@ -179,6 +193,13 @@ export async function handleCoachRequest(
   let userId: string | null = null;
   if (config && userJwt) {
     const uRes = await callSupabaseAuth<SupabaseUser>(config, '/user', { method: 'GET', bearerToken: userJwt }, fetchFn);
+    if (uRes.unreachable || uRes.status >= 500) {
+      return jsonResponse(
+        503,
+        { error: 'Authentication service is temporarily unavailable. Please try again.', code: 'AUTH_UNREACHABLE' },
+        { 'Retry-After': '5' },
+      );
+    }
     if (uRes.ok && uRes.data?.id) userId = uRes.data.id;
   }
 
@@ -186,7 +207,25 @@ export async function handleCoachRequest(
   const dailyLimit = userId ? entitlements.limits.aiCoachDailyLimit : 3;
 
   if (req.method === 'GET') {
+    const statusRl = await store.incrementWindow(
+      `coach:status:ip:${req.ip}`,
+      AUTH_POLICIES.coach.statusIpWindowSec,
+      AUTH_POLICIES.coach.statusIpLimit,
+    );
+    if (!statusRl.allowed) {
+      return jsonResponse(
+        429,
+        { error: 'Too many Coach status requests. Please wait a moment.', retryAfterSeconds: statusRl.retryAfterSeconds },
+        { 'Retry-After': String(statusRl.retryAfterSeconds) },
+      );
+    }
     const used = await getTodayAiUsageCount(config, userId, userJwt, fetchFn);
+    if (used === null) {
+      return jsonResponse(503, {
+        error: 'Could not load AI Coach usage right now. Please try again.',
+        code: 'AI_USAGE_UNAVAILABLE',
+      });
+    }
     return jsonResponse(200, {
       liveAiEnabled: Boolean(groqKey),
       plan: entitlements.plan,
@@ -200,6 +239,23 @@ export async function handleCoachRequest(
 
   if (req.method !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed.' });
+  }
+
+  // Validate the request body BEFORE consuming burst/quota windows so malformed
+  // or empty requests never burn a user's daily AI quota.
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const rawMsgs = Array.isArray(body.messages) ? body.messages : [];
+  const messages: CoachMessageInput[] = rawMsgs
+    .filter((m): m is { role?: unknown; content: string } => Boolean(m && typeof (m as { content?: unknown }).content === 'string'))
+    .slice(-10)
+    .map((m): CoachMessageInput => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: stripControlChars(m.content, ' ').trim().slice(0, 1200),
+    }))
+    .filter((m) => m.content.length > 0);
+
+  if (messages.length === 0) {
+    return jsonResponse(400, { error: 'Provide at least one message.' });
   }
 
   // Per-IP burst protection
@@ -219,48 +275,62 @@ export async function handleCoachRequest(
   // Server-enforced daily AI quota (Free = 5/day, Pro = 50/day, unauthenticated = 3/day per IP)
   const todayUtc = new Date().toISOString().slice(0, 10);
   let usedCount = 0;
+  let quotaKey = '';
+  let quotaReleased = false;
   if (userId) {
     const dbCount = await getTodayAiUsageCount(config, userId, userJwt, fetchFn);
-    const quotaCheck = await store.incrementWindow(`coach:quota:${userId}:${todayUtc}`, 86400, dailyLimit);
+    if (dbCount === null) {
+      return jsonResponse(503, {
+        error: 'Could not verify your AI Coach usage right now. Please try again.',
+        code: 'AI_USAGE_UNAVAILABLE',
+      });
+    }
+    quotaKey = `coach:quota:${userId}:${todayUtc}`;
+    const quotaCheck = await store.incrementWindow(quotaKey, 86400, dailyLimit);
     usedCount = Math.max(dbCount, dailyLimit - quotaCheck.remaining);
     if (!quotaCheck.allowed || dbCount >= dailyLimit) {
-      return jsonResponse(429, {
-        error:
-          entitlements.plan === 'free'
-            ? `Daily Free AI Coach limit (${dailyLimit}/day) reached. Upgrade to Pro for ${50}/day or try again tomorrow.`
-            : `Daily Pro AI Coach limit (${dailyLimit}/day) reached for today.`,
-        code: entitlements.plan === 'free' ? 'PRO_QUOTA_REACHED' : 'AI_QUOTA_REACHED',
-        plan: entitlements.plan,
-        quota: { used: dailyLimit, limit: dailyLimit, remaining: 0 },
-      });
+      if (quotaCheck.allowed && quotaKey) await store.releaseWindow(quotaKey);
+      return jsonResponse(
+        429,
+        {
+          error:
+            entitlements.plan === 'free'
+              ? `Daily Free AI Coach limit (${dailyLimit}/day) reached. Upgrade to Pro for ${50}/day or try again tomorrow.`
+              : `Daily Pro AI Coach limit (${dailyLimit}/day) reached for today.`,
+          code: entitlements.plan === 'free' ? 'PRO_QUOTA_REACHED' : 'AI_QUOTA_REACHED',
+          plan: entitlements.plan,
+          quota: { used: dailyLimit, limit: dailyLimit, remaining: 0 },
+        },
+        { 'Retry-After': '3600' },
+      );
     }
   } else {
-    const anonCheck = await store.incrementWindow(`coach:anon:${req.ip}:${todayUtc}`, 86400, dailyLimit);
+    quotaKey = `coach:anon:${req.ip}:${todayUtc}`;
+    const anonCheck = await store.incrementWindow(quotaKey, 86400, dailyLimit);
     usedCount = dailyLimit - anonCheck.remaining;
     if (!anonCheck.allowed) {
-      return jsonResponse(429, {
-        error: 'AI Coach preview limit reached. Sign in for your personal quota.',
-        code: 'PREVIEW_QUOTA_REACHED',
-        plan: 'free',
-        quota: { used: dailyLimit, limit: dailyLimit, remaining: 0 },
-      });
+      return jsonResponse(
+        429,
+        {
+          error: 'AI Coach preview limit reached. Sign in for your personal quota.',
+          code: 'PREVIEW_QUOTA_REACHED',
+          plan: 'free',
+          quota: { used: dailyLimit, limit: dailyLimit, remaining: 0 },
+        },
+        { 'Retry-After': '3600' },
+      );
     }
   }
 
-  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-  const rawMsgs = Array.isArray(body.messages) ? body.messages : [];
-  const messages: CoachMessageInput[] = rawMsgs
-    .filter((m): m is { role?: unknown; content: string } => Boolean(m && typeof (m as { content?: unknown }).content === 'string'))
-    .slice(-10)
-    .map((m): CoachMessageInput => ({
-      role: m.role === 'assistant' ? 'assistant' : 'user',
-      content: stripControlChars(m.content, ' ').trim().slice(0, 1200),
-    }))
-    .filter((m) => m.content.length > 0);
-
-  if (messages.length === 0) {
-    return jsonResponse(400, { error: 'Provide at least one message.' });
-  }
+  const releaseQuota = async (): Promise<void> => {
+    if (quotaReleased || !quotaKey) return;
+    quotaReleased = true;
+    try {
+      await store.releaseWindow(quotaKey);
+    } catch {
+      // Best-effort rollback; the Groq fallback response still stands.
+    }
+  };
 
   const ctx = body.context && typeof body.context === 'object' ? (body.context as CoachContextInput) : {};
 
@@ -274,6 +344,22 @@ export async function handleCoachRequest(
       quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
     });
   }
+
+  // Fallback after a failed/empty upstream call: no AI reply was delivered, so
+  // release the consumed quota slot, never record paid usage, and be truthful
+  // that this response is a local-mode fallback.
+  const localFallback = async (): Promise<NormalizedResponse> => {
+    await releaseQuota();
+    const usedAfter = Math.max(0, usedCount - 1);
+    return jsonResponse(200, {
+      mode: 'local',
+      liveAiEnabled: false,
+      reply: null,
+      fallback: true,
+      plan: entitlements.plan,
+      quota: { used: usedAfter, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedAfter) },
+    });
+  };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
@@ -295,28 +381,17 @@ export async function handleCoachRequest(
     });
 
     if (!res.ok) {
-      await recordAiUsage(config, userId, userJwt, 'local', 0, 0, fetchFn);
-      return jsonResponse(200, {
-        mode: 'local',
-        liveAiEnabled: true,
-        reply: null,
-        plan: entitlements.plan,
-        quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
-      });
+      return await localFallback();
     }
     const json = (await res.json()) as {
       choices?: { message?: { content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
-    const reply = json.choices?.[0]?.message?.content?.trim();
+    const reply = typeof json.choices?.[0]?.message?.content === 'string'
+      ? json.choices[0].message.content.trim()
+      : '';
     if (!reply) {
-      return jsonResponse(200, {
-        mode: 'local',
-        liveAiEnabled: true,
-        reply: null,
-        plan: entitlements.plan,
-        quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
-      });
+      return await localFallback();
     }
 
     const promptTokens = Number(json.usage?.prompt_tokens ?? 250);
@@ -331,13 +406,7 @@ export async function handleCoachRequest(
       quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
     });
   } catch {
-    return jsonResponse(200, {
-      mode: 'local',
-      liveAiEnabled: true,
-      reply: null,
-      plan: entitlements.plan,
-      quota: { used: usedCount, limit: dailyLimit, remaining: Math.max(0, dailyLimit - usedCount) },
-    });
+    return await localFallback();
   } finally {
     clearTimeout(timer);
   }

@@ -174,8 +174,10 @@ async function sendOp(op: OutboxOp): Promise<SendResult> {
     const res = await fetch(url, init);
     if (res.ok) return 'ok';
     // Permanent validation failures: drop rather than retry forever. Auth
-    // failures (401/403), rate limits (429) and server errors are retried.
-    if ([400, 404, 409, 413, 422].includes(res.status)) return 'drop';
+    // failures (401/403), rate limits (429), conflicts (409), missing routes
+    // (404) and server errors (5xx) are retried so transient issues or a fresh
+    // deployment never silently discard an unsynced health record.
+    if ([400, 413, 422].includes(res.status)) return 'drop';
     return 'retry';
   } catch {
     return 'retry';
@@ -277,20 +279,36 @@ export async function bootstrapUserData(
       credentials: 'same-origin',
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as BootstrapPayload;
+    const data = (await res.json()) as Partial<BootstrapPayload> | null;
+    if (!data || typeof data !== 'object') return null;
+    const ent = data.entitlements as Partial<EntitlementsState> | undefined;
     if (
-      !options.preserveLocal &&
-      (data.profile ||
-        (Array.isArray(data.meals) && data.meals.length > 0) ||
-        (Array.isArray(data.dailyLogs) && data.dailyLogs.length > 0))
+      !Array.isArray(data.meals) ||
+      !Array.isArray(data.dailyLogs) ||
+      !ent ||
+      (ent.plan !== 'free' && ent.plan !== 'pro') ||
+      !ent.limits ||
+      typeof ent.limits !== 'object'
     ) {
+      return null;
+    }
+    const payload: BootstrapPayload = {
+      profile: data.profile ?? null,
+      meals: data.meals,
+      dailyLogs: data.dailyLogs,
+      savedFoods: Array.isArray(data.savedFoods) ? data.savedFoods : [],
+      entitlements: ent as EntitlementsState,
+    };
+    // Replace the local cache with the authoritative server snapshot unless
+    // unsynced local operations are still waiting in the outbox.
+    if (!options.preserveLocal) {
       replaceUserLocalCache(userId, {
-        profile: data.profile,
-        meals: Array.isArray(data.meals) ? data.meals : [],
-        dailyLogs: Array.isArray(data.dailyLogs) ? data.dailyLogs : [],
+        profile: payload.profile,
+        meals: payload.meals,
+        dailyLogs: payload.dailyLogs,
       });
     }
-    return data;
+    return payload;
   } catch {
     return null;
   }

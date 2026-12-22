@@ -105,7 +105,9 @@ export default function Login({
     }
 
     if (urlError) {
-      setError(urlError);
+      // Never reflect arbitrary query/hash text into the page: a crafted link
+      // could otherwise display misleading instructions on the real sign-in UI.
+      setError('That link is invalid or has expired. Please request a new one.');
       return;
     }
 

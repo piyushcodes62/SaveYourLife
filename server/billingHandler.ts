@@ -21,6 +21,7 @@ import {
   type BillingCycle,
   type SubscriptionRow,
 } from './entitlements.ts';
+import { isRateLimitUnavailableError, rateLimitUnavailableResponse } from './errors.ts';
 
 export interface BillingDeps {
   config?: SupabaseConfig | null;
@@ -55,6 +56,18 @@ async function fetchWithTimeout(
 }
 
 export async function handleBillingRequest(
+  req: NormalizedRequest,
+  deps: BillingDeps = {},
+): Promise<NormalizedResponse> {
+  try {
+    return await handleBillingRequestInner(req, deps);
+  } catch (err) {
+    if (isRateLimitUnavailableError(err)) return rateLimitUnavailableResponse();
+    throw err;
+  }
+}
+
+async function handleBillingRequestInner(
   req: NormalizedRequest,
   deps: BillingDeps = {},
 ): Promise<NormalizedResponse> {
@@ -230,6 +243,13 @@ export async function handleBillingRequest(
   if (!jwt) return jsonResponse(401, { error: 'Sign in to manage subscriptions.' });
 
   const uRes = await callSupabaseAuth<SupabaseUser>(config, '/user', { method: 'GET', bearerToken: jwt }, fetchFn);
+  if (uRes.unreachable || uRes.status >= 500) {
+    return jsonResponse(
+      503,
+      { error: 'Authentication service is temporarily unavailable. Please try again shortly.', code: 'AUTH_UNREACHABLE' },
+      { 'Retry-After': '5' },
+    );
+  }
   if (!uRes.ok || !uRes.data?.id) return jsonResponse(401, { error: 'Invalid or expired session.' });
   const user = uRes.data;
 
@@ -303,7 +323,7 @@ export async function handleBillingRequest(
       return jsonResponse(502, { error: 'Payment provider returned an incomplete checkout response.' });
     }
 
-    await callSupabaseRest(
+    const pendingWrite = await callSupabaseRest(
       config,
       '/subscriptions?on_conflict=user_id',
       {
@@ -323,6 +343,19 @@ export async function handleBillingRequest(
       },
       fetchFn,
     );
+    if (!pendingWrite.ok) {
+      // The pending subscription could not be persisted, so do not hand the
+      // browser a checkout URL that cannot be reconciled.
+      return jsonResponse(
+        503,
+        {
+          error:
+            'Could not save your pending subscription, so checkout was not started. No payment was charged; please try again.',
+          code: 'BILLING_SYNC_FAILED',
+        },
+        { 'Retry-After': '5' },
+      );
+    }
 
     return jsonResponse(200, {
       provider: 'razorpay',
@@ -352,7 +385,14 @@ export async function handleBillingRequest(
       { method: 'GET', userJwt: jwt },
       fetchFn,
     );
-    const sub = Array.isArray(subRes.data) ? subRes.data[0] : null;
+    if (!subRes.ok || !Array.isArray(subRes.data)) {
+      return jsonResponse(
+        503,
+        { error: 'Could not load your subscription right now. Auto-renewal was not changed; please try again.', code: 'BILLING_UNAVAILABLE' },
+        { 'Retry-After': '5' },
+      );
+    }
+    const sub = subRes.data[0] ?? null;
     if (!sub || sub.plan !== 'pro' || !sub.provider_subscription_id) {
       return jsonResponse(400, { error: 'No active recurring Pro subscription found.' });
     }
@@ -376,7 +416,7 @@ export async function handleBillingRequest(
       return jsonResponse(502, { error: 'Could not cancel subscription with payment provider.' });
     }
 
-    await callSupabaseRest(
+    const cancelledAtProvider = await callSupabaseRest(
       config,
       `/subscriptions?user_id=eq.${encodeURIComponent(user.id)}`,
       {
@@ -386,6 +426,20 @@ export async function handleBillingRequest(
       },
       fetchFn,
     );
+    if (!cancelledAtProvider.ok) {
+      // The provider accepted the cancellation, but our record could not be
+      // updated. Be explicit rather than reporting a clean success.
+      return jsonResponse(
+        503,
+        {
+          error:
+            'Auto-renewal was cancelled with the payment provider, but your local subscription record could not be updated yet. It will be reconciled automatically; please contact support if it does not update.',
+          code: 'BILLING_SYNC_PENDING',
+          cancelledAtProvider: true,
+        },
+        { 'Retry-After': '5' },
+      );
+    }
 
     return jsonResponse(200, {
       ok: true,

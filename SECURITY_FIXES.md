@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-12-21
 **Code State:** Deployed to Netlify (`saveyourlife-app.netlify.app`); Supabase project `saveyourlife-app` provisioned with all four migrations applied and production env vars configured.
-**Verification:** Local `typecheck`, `lint`, `test` (22/22), `build`, `audit` (0 vulnerabilities) pass. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. **Signup rate-limit fix (2026-12-21):** Supabase's default sender returned `429 over_email_send_rate_limit` on public signup (no custom SMTP), so production sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates an already-confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login; test user cleaned up), while password-reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. The "Try Demo Profile" sandbox and phone/SMS verification fields were removed. Razorpay, custom SMTP, Groq, USDA, and Upstash remain unconfigured (features truthfully disabled/degraded; payments disabled).
+**Verification:** Local `typecheck`, `lint`, `test` (**59/59**: 22 baseline + 16 server platform/auth + 12 server handlers + 9 client logic), `build`, and `audit` (0 vulnerabilities) pass in the working tree. Live production verification on 2026-12-21: **60/60** end-to-end + **17/17** OTP/reset checks passed against Supabase + Netlify. **Hardening pass 2 (working tree, uncommitted / not yet deployed):** summary in §13. **Signup rate-limit fix (2026-12-21):** Supabase's default sender returned `429 over_email_send_rate_limit` on public signup (no custom SMTP), so production sets `AUTH_AUTO_CONFIRM_SIGNUP=true`: registration creates an already-confirmed account via the service-role Admin API and signs in immediately (live-verified: register → session → login; test user cleaned up), while password-reset/resend email endpoints truthfully return `503 EMAIL_DELIVERY_UNAVAILABLE`. The "Try Demo Profile" sandbox and phone/SMS verification fields were removed. Razorpay, custom SMTP, Groq, USDA, Upstash, and `APP_ORIGIN` remain unconfigured (features truthfully disabled/degraded; payments disabled).
 
 This document lists the security and reliability fixes implemented in the current codebase, grouped by area.
 
@@ -39,7 +39,7 @@ This document lists the security and reliability fixes implemented in the curren
 
 ## 3. Server-Side Rate Limiting, Lockouts & Anti-Enumeration
 - **Rate limiter** (`server/rateLimit.ts`):
-  - Backend priority: Upstash Redis REST → Supabase Postgres RPC → in-memory (global singleton for dev/single instance/tests). Upstash and Postgres calls use 3-second AbortController timeouts.
+  - Backend priority: Upstash Redis REST → Supabase Postgres RPC → in-memory (local dev/tests only; **production fails closed with `503 RATE_LIMIT_UNAVAILABLE`** and never falls back to memory). Upstash and Postgres calls use 3-second AbortController timeouts; Upstash uses atomic `/pipeline` Lua `EVAL` scripts (`server/rateLimit.ts`).
   - Enforces per-IP windows, hashed-email identifier limits, 60-second cooldowns on register/resend/forgot, and 5-failure lockouts on login/OTP/reset.
   - Returns HTTP `429` with `Retry-After`.
   - **Pepper hardening:** `hashIdentifier()` now requires `RATE_LIMIT_PEPPER` when `NODE_ENV=production` (fails closed with explicit error), and uses a per-process random 32-byte fallback outside production instead of a hardcoded constant.
@@ -131,7 +131,7 @@ This document lists the security and reliability fixes implemented in the curren
 ### Passed locally (2026-12-21)
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 errors/warnings
-- `npm test` — 22/22 tests pass (`tests/security.test.ts`)
+- `npm test` — 59/59 tests pass (`tests/security.test.ts` 22, `tests/server-platform.test.ts` 16, `tests/server-handlers.test.ts` 12, `tests/client-logic.test.ts` 9)
 - `npm run build` — successful production build
 - `npm audit` — 0 vulnerabilities
 
@@ -149,4 +149,33 @@ This document lists the security and reliability fixes implemented in the curren
 - Live Groq Coach and USDA proxy calls with real API keys (optional; local/OFF fallbacks active).
 - Upstash multi-instance rate limiting (optional; Postgres RPC backend live-verified) and concurrent-instance load testing.
 - Real-browser offline sync/outbox retry and full UI E2E flows.
-- Backup/restore drills, legal review, and production observability (see `SECURITY_AUDIT.md` §4).
+- Backup/restore drills, legal review, and external production observability (see `SECURITY_AUDIT.md` §4).
+
+---
+
+## 13. Hardening Pass 2 (Phases 1–10, working tree — not yet deployed)
+
+**Status:** implemented and covered by local automated tests only (`npm test` 59/59). Requires approval before commit/push/deploy; production behavior remains the deployed build described above until then.
+
+### 13.1 Rate limiting, sessions & HTTP boundary
+- **Fail-closed production rate limiting** (`server/errors.ts`, `server/rateLimit.ts`, `server/adapters.ts`): `RateLimitUnavailableError` and `UnavailableRateLimitStore`; missing persistent backend, partial/invalid Upstash config, invalid/non-HTTPS backend URLs in production, and any backend timeout/error/non-2xx/malformed payload produce `503 RATE_LIMIT_UNAVAILABLE` with `Retry-After: 5`. Memory store is local-dev/test only.
+- **Atomic distributed backends:** Upstash uses REST `/pipeline` with Lua `EVAL` scripts for increment/cooldown/failure+lockout/release and rejects TTL `-1`/invalid payloads; Postgres uses service-role RPCs with strict row/type validation, distinct `rl:`/`cd:`/`fl:` key prefixes, `releaseWindow` rollback, and 3-second timeouts.
+- **HTTP hardening** (`server/http.ts`): `isIP`-validated client IP parsing; `deriveRequestOrigin` ignores client Origin, validates host, forces HTTPS in production; `isSameOriginRequest` rejects `sec-fetch-site` cross-site/same-site and requires Origin unless `sec-fetch-site: same-origin`; null-prototype cookie parser skips `__proto__`/`constructor`/`prototype`; JSON responses add `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `nosniff`, `no-store`; production Supabase URL rejects credentials and requires HTTPS.
+- **Redirect allowlist** (`server/validation.ts`): `buildSafeRedirectUrl` ignores client-supplied origins and, when `APP_ORIGIN`/`PUBLIC_APP_URL` is set, only allows that exact origin (fails closed on mismatch/invalid config). Search sanitizer allows Unicode letters/marks/numbers plus safe food punctuation.
+
+### 13.2 Server handlers (auth, data, coach, food, billing)
+- **Auth** (`server/authHandlers.ts`): input validation before rate-limit consumption on register; Secure cookies forced in production; provider 5xx/unreachable mapped to generic `503 AUTH_UNAVAILABLE` (`AUTH_UNREACHABLE`, no raw provider text); session 503 on `/user` or refresh outage; refresh 429 propagated; logout revokes with `/logout?scope=local` plus refresh-token fallback and returns `{ ok, revoked }`; verify-email lockout check before `/user`, 503 not counted as a failure, length bounds on `tokenHash`/`accessToken`.
+- **Data** (`server/dataHandler.ts`): `requireAuthenticatedUser` returns `503 DATA_UNAVAILABLE` (with `Retry-After: 5`) on auth outage; unverified users `403 EMAIL_NOT_VERIFIED`; analytics validates event before rate limiting and returns `503 ANALYTICS_UNAVAILABLE` when service role or non-5xx insert fails; reads (bootstrap/export/analytics-report/saved-foods/meal-plan/admin-metrics) fail closed on non-array/non-2xx; profile/meal/daily-log/saved-food writes map 5xx to 503 and non-5xx errors to generic messages; added YMD/reminder-time/list/workout sanitizers; delete-account returns 503 on service outage and 502 `ACCOUNT_DELETION_FAILED` without table deletes on other failures.
+- **Coach** (`server/coachHandler.ts`): status endpoint IP rate-limited and `503 AI_USAGE_UNAVAILABLE` if usage lookup fails; POST validates messages before burst/quota; failed/empty/network/parse Groq calls release quota and do not record usage, returning truthful local fallback (`liveAiEnabled: false`, `reply: null`); 429s include `Retry-After`.
+- **Food** (`server/foodHandler.ts`): validates action/query before rate limit; unconfigured/`DEMO_KEY` returns `{ usdaEnabled: false, foods: [] }` without consuming limits; upstream non-OK/malformed/network returns `503 FOOD_UPSTREAM_UNAVAILABLE`; bounded cache TTL pruning and oldest-entry eviction (max 250).
+- **Billing** (`server/billingHandler.ts`): auth outage → 503; checkout DB pending-write failure → `503 BILLING_SYNC_FAILED` with no checkout URL; provider cancel followed by PATCH failure → `503 BILLING_SYNC_PENDING` with `cancelledAtProvider: true` (subscription GET failure → `503 BILLING_UNAVAILABLE`). Payments remain disabled.
+
+### 13.3 Client reliability, privacy & nutrition correctness
+- **Auth state preservation** (`src/lib/AuthProvider.tsx`): only an explicit `authenticated: false` signs out; network/429/5xx/parse failures keep the current session/profile/entitlements; profile/entitlements reset only on user identity change or explicit 401; local cache is pruned to the active user; bootstrap failure preserves the local profile.
+- **Local storage isolation** (`src/lib/storage.ts`): `pruneLocalDataExceptUser` scrubs other accounts' profiles/meals/logs/outboxes while keeping unrelated keys; `replaceUserLocalCache` clears the user slice on empty/null data and rejects mismatched records/invalid reminder times.
+- **Outbox & bootstrap** (`src/lib/sync.ts`): retries 404/409/401/403/429/5xx/network failures and drops only permanent validation failures (400/413/422); validates bootstrap payload arrays and entitlements shape and replaces local cache when no local ops are pending (even if empty).
+- **Adolescent nutrition** (`src/lib/nutrition.ts`): ages 12–17 use FAO/WHO/UNU equations (Mifflin-St Jeor for adults), higher calorie floors (1,600 kcal ≤14, 1,800 kcal 15–17) with a 250 kcal max deficit; burned-energy estimate = resting energy + step energy + logged workouts; `sodiumOptimal` (1,500 mg) exposed and displayed; label parser converts kJ-only energy, parses sodium in mg/g/`(g)`, and stops ingredient extraction before allergen/nutrition/storage sections; high-sodium guidance triggers at ≥20% of the 2,300 mg limit and references the 1,500 mg ideal; coach fallback copy corrected.
+- **UI/UX & accessibility** (`src/App.tsx`, `src/pages/Login.tsx`, `src/pages/Scanner.tsx`): signed-in skip link + focusable `main` landmark; auth callback errors no longer echo attacker-controlled URL text into the page (static message); Scanner category loading catches failures with a visible retry message.
+
+### 13.4 Observability
+- `server/log.ts` emits allowlisted JSON events to Netlify Function logs (`rate_limit_store_unavailable`, `rate_limit_unavailable`, `unhandled_api_error`) with no PII, bodies, headers, tokens, or raw provider messages. External APM/alerting and dashboards remain to be configured.

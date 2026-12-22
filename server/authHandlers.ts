@@ -13,6 +13,10 @@ import {
   type RateLimitStore,
 } from './rateLimit.ts';
 import {
+  isRateLimitUnavailableError,
+  rateLimitUnavailableResponse,
+} from './errors.ts';
+import {
   callSupabaseAuth,
   getSupabaseConfig,
   type FetchLike,
@@ -44,6 +48,7 @@ export interface AuthDeps {
 
 const COOKIE_ACCESS = 'syl_at';
 const COOKIE_REFRESH = 'syl_rt';
+const AUTH_UNAVAILABLE_MESSAGE = 'Authentication service is temporarily unavailable. Please try again shortly.';
 
 function isEmailConfirmed(user: SupabaseUser | undefined | null): boolean {
   return Boolean(user && (user.email_confirmed_at || user.confirmed_at));
@@ -130,6 +135,22 @@ export async function handleAuthRequest(
   req: NormalizedRequest,
   deps: AuthDeps = {},
 ): Promise<NormalizedResponse> {
+  try {
+    return await handleAuthRequestInner(req, deps);
+  } catch (err) {
+    if (isRateLimitUnavailableError(err)) return rateLimitUnavailableResponse();
+    throw err;
+  }
+}
+
+function isSecureCookieRequest(req: NormalizedRequest): boolean {
+  return req.isSecure || process.env.NODE_ENV === 'production';
+}
+
+async function handleAuthRequestInner(
+  req: NormalizedRequest,
+  deps: AuthDeps = {},
+): Promise<NormalizedResponse> {
   const action = (req.query.action || '').trim().toLowerCase();
   const config = deps.config !== undefined ? deps.config : getSupabaseConfig();
   const store = deps.rateLimit ?? getRateLimitStore();
@@ -155,6 +176,7 @@ export async function handleAuthRequest(
 
   // ---- Session check ----
   if (req.method === 'GET' && action === 'session') {
+    const secureCookies = isSecureCookieRequest(req);
     if (!config) {
       return jsonResponse(200, { authenticated: false, user: null, configured: false });
     }
@@ -172,12 +194,21 @@ export async function handleAuthRequest(
         { method: 'GET', bearerToken: accessToken },
         fetchFn,
       );
+      if (userRes.unreachable || userRes.status >= 500) {
+        // Provider outage: keep cookies intact and tell the client to retry
+        // instead of reporting a signed-out state that could wipe local UI state.
+        return jsonResponse(
+          503,
+          { error: 'Authentication service is temporarily unavailable.', code: 'AUTH_UNREACHABLE', configured: true },
+          { 'Retry-After': '5' },
+        );
+      }
       if (userRes.ok && userRes.data) {
         if (!isEmailConfirmed(userRes.data)) {
           return jsonResponse(
             200,
             { authenticated: false, user: null, unverified: true, configured: true },
-            clearCookieHeaders(req.isSecure),
+            clearCookieHeaders(secureCookies),
           );
         }
         return jsonResponse(200, {
@@ -195,12 +226,22 @@ export async function handleAuthRequest(
         { method: 'POST', body: { refresh_token: refreshToken } },
         fetchFn,
       );
+      if (refRes.unreachable || refRes.status >= 500) {
+        return jsonResponse(
+          503,
+          { error: 'Authentication service is temporarily unavailable.', code: 'AUTH_UNREACHABLE', configured: true },
+          { 'Retry-After': '5' },
+        );
+      }
+      if (refRes.status === 429) {
+        return tooManyRequests(60, 'Too many session refresh attempts. Please wait a moment.');
+      }
       if (refRes.ok && refRes.data?.access_token && refRes.data.user) {
         if (!isEmailConfirmed(refRes.data.user)) {
           return jsonResponse(
             200,
             { authenticated: false, user: null, unverified: true, configured: true },
-            clearCookieHeaders(req.isSecure),
+            clearCookieHeaders(secureCookies),
           );
         }
         return jsonResponse(
@@ -210,7 +251,7 @@ export async function handleAuthRequest(
             refRes.data.access_token,
             refRes.data.refresh_token,
             refRes.data.expires_in,
-            req.isSecure,
+            secureCookies,
           ),
         );
       }
@@ -219,7 +260,7 @@ export async function handleAuthRequest(
     return jsonResponse(
       200,
       { authenticated: false, user: null, configured: true },
-      clearCookieHeaders(req.isSecure),
+      clearCookieHeaders(secureCookies),
     );
   }
 
@@ -227,10 +268,41 @@ export async function handleAuthRequest(
   if (req.method === 'POST' && action === 'logout') {
     const cookies = parseCookies(req.headers['cookie']);
     const accessToken = cookies[COOKIE_ACCESS];
-    if (config && accessToken) {
-      await callSupabaseAuth(config, '/logout', { method: 'POST', bearerToken: accessToken }, fetchFn);
+    const refreshToken = cookies[COOKIE_REFRESH];
+    let revoked = false;
+    if (config && (accessToken || refreshToken)) {
+      const bearer = accessToken;
+      if (bearer) {
+        const logoutRes = await callSupabaseAuth(
+          config,
+          '/logout?scope=local',
+          { method: 'POST', bearerToken: bearer },
+          fetchFn,
+        );
+        revoked = logoutRes.ok;
+      }
+      // If the access token is missing/expired but a refresh token exists,
+      // exchange it once and revoke the resulting session so the refresh token
+      // cannot be replayed after logout.
+      if (!revoked && refreshToken) {
+        const refRes = await callSupabaseAuth<SupabaseSessionPayload>(
+          config,
+          '/token?grant_type=refresh_token',
+          { method: 'POST', body: { refresh_token: refreshToken } },
+          fetchFn,
+        );
+        if (refRes.ok && refRes.data?.access_token) {
+          const logoutRes = await callSupabaseAuth(
+            config,
+            '/logout?scope=local',
+            { method: 'POST', bearerToken: refRes.data.access_token },
+            fetchFn,
+          );
+          revoked = logoutRes.ok;
+        }
+      }
     }
-    return jsonResponse(200, { ok: true }, clearCookieHeaders(req.isSecure));
+    return jsonResponse(200, { ok: true, revoked }, clearCookieHeaders(isSecureCookieRequest(req)));
   }
 
   if (req.method !== 'POST') {
@@ -241,6 +313,24 @@ export async function handleAuthRequest(
 
   // ---- Register ----
   if (action === 'register') {
+    const emailCheck = validateEmail(body.email);
+    if (!emailCheck.ok) return jsonResponse(400, { error: emailCheck.error });
+    const pwCheck = validatePasswordPolicy(body.password);
+    if (!pwCheck.ok) return jsonResponse(400, { error: pwCheck.error });
+
+    if (!config) {
+      return jsonResponse(503, {
+        error: 'Registration requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md.',
+        code: 'AUTH_NOT_CONFIGURED',
+      });
+    }
+    if (autoConfirmSignup && !config.serviceRoleKey) {
+      return jsonResponse(503, {
+        error: 'Account creation is not fully configured on the server.',
+        code: 'AUTH_NOT_CONFIGURED',
+      });
+    }
+
     const ipCheck = await store.incrementWindow(
       `reg:ip:${req.ip}`,
       AUTH_POLICIES.register.ipWindowSec,
@@ -250,11 +340,8 @@ export async function handleAuthRequest(
       return tooManyRequests(ipCheck.retryAfterSeconds, 'Too many registration attempts. Please try again later.');
     }
 
-    const emailCheck = validateEmail(body.email);
-    if (!emailCheck.ok) return jsonResponse(400, { error: emailCheck.error });
-    const pwCheck = validatePasswordPolicy(body.password);
-    if (!pwCheck.ok) return jsonResponse(400, { error: pwCheck.error });
-
+    // Only valid, deliverable registration requests consume per-email quota
+    // and cooldown windows. Existing test counts rely on IP window semantics.
     const emailHash = hashIdentifier(emailCheck.value);
     const idCheck = await store.incrementWindow(
       `reg:id:${emailHash}`,
@@ -274,23 +361,10 @@ export async function handleAuthRequest(
       );
     }
 
-    if (!config) {
-      return jsonResponse(503, {
-        error: 'Registration requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md.',
-        code: 'AUTH_NOT_CONFIGURED',
-      });
-    }
-
     const fullName = sanitizeFullName(body.fullName);
+    const secureCookies = isSecureCookieRequest(req);
 
     if (autoConfirmSignup) {
-      if (!config.serviceRoleKey) {
-        return jsonResponse(503, {
-          error: 'Account creation is not fully configured on the server.',
-          code: 'AUTH_NOT_CONFIGURED',
-        });
-      }
-
       const created = await callSupabaseAuth<SupabaseUser>(
         config,
         '/admin/users',
@@ -306,8 +380,8 @@ export async function handleAuthRequest(
         },
         fetchFn,
       );
-      if (created.unreachable) {
-        return jsonResponse(503, { error: created.errorMessage, code: 'AUTH_UNREACHABLE' });
+      if (created.unreachable || created.status >= 500) {
+        return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE, code: 'AUTH_UNREACHABLE' });
       }
       if (!created.ok) {
         if (isDuplicateAccountError(created.errorCode, created.errorMessage || '')) {
@@ -353,7 +427,7 @@ export async function handleAuthRequest(
             tokenRes.data.access_token,
             tokenRes.data.refresh_token,
             tokenRes.data.expires_in,
-            req.isSecure,
+            secureCookies,
           ),
         );
       }
@@ -384,8 +458,8 @@ export async function handleAuthRequest(
       fetchFn,
     );
 
-    if (supaRes.unreachable) {
-      return jsonResponse(503, { error: supaRes.errorMessage, code: 'AUTH_UNREACHABLE' });
+    if (supaRes.unreachable || supaRes.status >= 500) {
+      return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE, code: 'AUTH_UNREACHABLE' });
     }
     if (!supaRes.ok) {
       if (supaRes.status === 429) {
@@ -461,8 +535,8 @@ export async function handleAuthRequest(
       fetchFn,
     );
 
-    if (supaRes.unreachable) {
-      return jsonResponse(503, { error: supaRes.errorMessage, code: 'AUTH_UNREACHABLE' });
+    if (supaRes.unreachable || supaRes.status >= 500) {
+      return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE, code: 'AUTH_UNREACHABLE' });
     }
     if (supaRes.status === 429) {
       return tooManyRequests(60, 'Too many sign-in attempts. Please wait a moment.');
@@ -498,11 +572,12 @@ export async function handleAuthRequest(
     }
 
     // Enforce verified email even if provider settings allow unconfirmed sessions
+    const secureCookies = isSecureCookieRequest(req);
     if (!isEmailConfirmed(supaRes.data.user)) {
       return jsonResponse(
         403,
         { error: 'Please verify your email address before signing in.', code: 'EMAIL_NOT_VERIFIED' },
-        clearCookieHeaders(req.isSecure),
+        clearCookieHeaders(secureCookies),
       );
     }
 
@@ -514,7 +589,7 @@ export async function handleAuthRequest(
         supaRes.data.access_token,
         supaRes.data.refresh_token,
         supaRes.data.expires_in,
-        req.isSecure,
+        secureCookies,
       ),
     );
   }
@@ -533,33 +608,50 @@ export async function handleAuthRequest(
     if (!config) {
       return jsonResponse(503, { error: 'Authentication service is not configured.', code: 'AUTH_NOT_CONFIGURED' });
     }
+    const secureCookies = isSecureCookieRequest(req);
 
     const tokenHash = typeof body.tokenHash === 'string' ? body.tokenHash.trim() : '';
     const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
-    const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : undefined;
+    const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() || undefined : undefined;
+    if (tokenHash.length > 512 || accessToken.length > 4096) {
+      return jsonResponse(400, { error: 'Verification link is invalid or has expired.' });
+    }
 
     if (accessToken) {
+      const lockKey = `verify:fail:${req.ip}`;
+      const locked = await store.isLockedOut(lockKey);
+      if (!locked.allowed) {
+        return tooManyRequests(locked.retryAfterSeconds, 'Too many failed verification attempts. Try again later.');
+      }
       const userRes = await callSupabaseAuth<SupabaseUser>(
         config,
         '/user',
         { method: 'GET', bearerToken: accessToken },
         fetchFn,
       );
-      if (userRes.unreachable) return jsonResponse(503, { error: userRes.errorMessage });
+      if (userRes.unreachable || userRes.status >= 500) {
+        return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE });
+      }
+      if (userRes.status === 429) {
+        return tooManyRequests(60, 'Too many verification attempts. Please wait and try again.');
+      }
       if (!userRes.ok || !userRes.data || !isEmailConfirmed(userRes.data)) {
-        await store.recordFailureAndCheckLockout(
-          `verify:fail:${req.ip}`,
+        const fail = await store.recordFailureAndCheckLockout(
+          lockKey,
           AUTH_POLICIES.verifyEmail.maxFailures,
           AUTH_POLICIES.verifyEmail.failureWindowSec,
           AUTH_POLICIES.verifyEmail.lockoutSec,
         );
+        if (!fail.allowed) {
+          return tooManyRequests(fail.retryAfterSeconds, 'Too many failed verification attempts. Try again later.');
+        }
         return jsonResponse(400, { error: 'Verification link is invalid or has expired.' });
       }
-      await store.clearFailures(`verify:fail:${req.ip}`);
+      await store.clearFailures(lockKey);
       return jsonResponse(
         200,
         { ok: true, verified: true, user: toPublicUser(userRes.data), message: 'Email verified! You are now signed in.' },
-        sessionCookieHeaders(accessToken, refreshToken, 3600, req.isSecure),
+        sessionCookieHeaders(accessToken, refreshToken, 3600, secureCookies),
       );
     }
 
@@ -575,7 +667,12 @@ export async function handleAuthRequest(
         { method: 'POST', body: { type: 'signup', token_hash: tokenHash } },
         fetchFn,
       );
-      if (verRes.unreachable) return jsonResponse(503, { error: verRes.errorMessage });
+      if (verRes.unreachable || verRes.status >= 500) {
+        return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE });
+      }
+      if (verRes.status === 429) {
+        return tooManyRequests(60, 'Too many verification attempts. Please wait and try again.');
+      }
       if (!verRes.ok) {
         const fail = await store.recordFailureAndCheckLockout(
           lockKey,
@@ -597,7 +694,7 @@ export async function handleAuthRequest(
             verRes.data.access_token,
             verRes.data.refresh_token,
             verRes.data.expires_in,
-            req.isSecure,
+            secureCookies,
           ),
         );
       }
@@ -625,7 +722,9 @@ export async function handleAuthRequest(
       { method: 'POST', body: { type: 'signup', email: emailCheck.value, token: otpCheck.value } },
       fetchFn,
     );
-    if (verRes.unreachable) return jsonResponse(503, { error: verRes.errorMessage });
+    if (verRes.unreachable || verRes.status >= 500) {
+      return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE });
+    }
     if (verRes.status === 429) {
       return tooManyRequests(60, 'Too many verification attempts. Please wait and try again.');
     }
@@ -651,7 +750,7 @@ export async function handleAuthRequest(
           verRes.data.access_token,
           verRes.data.refresh_token,
           verRes.data.expires_in,
-          req.isSecure,
+          secureCookies,
         ),
       );
     }
@@ -680,6 +779,10 @@ export async function handleAuthRequest(
       });
     }
 
+    if (!config) {
+      return jsonResponse(503, { error: 'Authentication service is not configured.', code: 'AUTH_NOT_CONFIGURED' });
+    }
+
     const emailHash = hashIdentifier(emailCheck.value);
     const idCheck = await store.incrementWindow(
       `resend:id:${emailHash}`,
@@ -693,10 +796,6 @@ export async function handleAuthRequest(
     const cd = await store.checkAndSetCooldown(`resend:cd:${emailHash}`, AUTH_POLICIES.resendVerification.cooldownSec);
     if (!cd.allowed) {
       return tooManyRequests(cd.retryAfterSeconds, `Please wait ${cd.retryAfterSeconds}s before resending.`);
-    }
-
-    if (!config) {
-      return jsonResponse(503, { error: 'Authentication service is not configured.', code: 'AUTH_NOT_CONFIGURED' });
     }
 
     const redirectTo = buildSafeRedirectUrl(req.origin, 'auth=verify');
@@ -713,7 +812,9 @@ export async function handleAuthRequest(
       },
       fetchFn,
     );
-    if (res.unreachable) return jsonResponse(503, { error: res.errorMessage });
+    if (res.unreachable || res.status >= 500) {
+      return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE, code: 'AUTH_UNREACHABLE' });
+    }
     if (isEmailDeliveryRateLimit(res.errorCode, res.errorMessage || '')) {
       return jsonResponse(503, {
         error:
@@ -753,6 +854,13 @@ export async function handleAuthRequest(
       });
     }
 
+    if (!config) {
+      return jsonResponse(503, {
+        error: 'Password reset requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md.',
+        code: 'AUTH_NOT_CONFIGURED',
+      });
+    }
+
     const emailHash = hashIdentifier(emailCheck.value);
     const idCheck = await store.incrementWindow(
       `fp:id:${emailHash}`,
@@ -768,13 +876,6 @@ export async function handleAuthRequest(
       return tooManyRequests(cd.retryAfterSeconds, `Please wait ${cd.retryAfterSeconds}s before requesting another reset email.`);
     }
 
-    if (!config) {
-      return jsonResponse(503, {
-        error: 'Password reset requires Supabase Auth configuration. See AUTHENTICATION_SETUP.md.',
-        code: 'AUTH_NOT_CONFIGURED',
-      });
-    }
-
     const redirectTo = buildSafeRedirectUrl(req.origin, 'auth=reset');
     const res = await callSupabaseAuth(
       config,
@@ -788,7 +889,9 @@ export async function handleAuthRequest(
       },
       fetchFn,
     );
-    if (res.unreachable) return jsonResponse(503, { error: res.errorMessage, code: 'AUTH_UNREACHABLE' });
+    if (res.unreachable || res.status >= 500) {
+      return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE, code: 'AUTH_UNREACHABLE' });
+    }
     if (isEmailDeliveryRateLimit(res.errorCode, res.errorMessage || '')) {
       return jsonResponse(503, {
         error:
@@ -846,7 +949,12 @@ export async function handleAuthRequest(
         { method: 'POST', body: { type: 'recovery', token_hash: tokenHash } },
         fetchFn,
       );
-      if (ver.unreachable) return jsonResponse(503, { error: ver.errorMessage });
+      if (ver.unreachable || ver.status >= 500) {
+        return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE });
+      }
+      if (ver.status === 429) {
+        return tooManyRequests(60, 'Too many password-reset attempts. Please wait and try again.');
+      }
       if (!ver.ok || !ver.data?.access_token) {
         const fail = await store.recordFailureAndCheckLockout(
           lockKey,
@@ -872,7 +980,12 @@ export async function handleAuthRequest(
         { method: 'POST', body: { type: 'recovery', email: emailCheck.value, token: otpCheck.value } },
         fetchFn,
       );
-      if (ver.unreachable) return jsonResponse(503, { error: ver.errorMessage });
+      if (ver.unreachable || ver.status >= 500) {
+        return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE });
+      }
+      if (ver.status === 429) {
+        return tooManyRequests(60, 'Too many password-reset attempts. Please wait and try again.');
+      }
       if (!ver.ok || !ver.data?.access_token) {
         const fail = await store.recordFailureAndCheckLockout(
           lockKey,
@@ -898,7 +1011,9 @@ export async function handleAuthRequest(
       { method: 'PUT', bearerToken: recoveryAccessToken, body: { password: pwCheck.value } },
       fetchFn,
     );
-    if (upd.unreachable) return jsonResponse(503, { error: upd.errorMessage });
+    if (upd.unreachable || upd.status >= 500) {
+      return jsonResponse(503, { error: AUTH_UNAVAILABLE_MESSAGE });
+    }
     if (!upd.ok) {
       const fail = await store.recordFailureAndCheckLockout(
         lockKey,
@@ -928,7 +1043,7 @@ export async function handleAuthRequest(
         ok: true,
         message: 'Password updated successfully and existing sessions invalidated. Please sign in with your new password.',
       },
-      clearCookieHeaders(req.isSecure),
+      clearCookieHeaders(isSecureCookieRequest(req)),
     );
   }
 
