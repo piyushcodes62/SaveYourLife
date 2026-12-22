@@ -1,5 +1,5 @@
 import type { DailyLog, Meal, Profile } from './types';
-import { computeTargetsFromProfile } from './nutrition';
+import { calorieDeficit, calorieSurplus, computeTargetsFromProfile } from './nutrition';
 import { searchLocal } from './foodDb';
 
 export interface CoachMessage {
@@ -99,6 +99,9 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
 
   const isGym = ctx.profile?.track_type === 'gym';
   const goal = ctx.profile?.goal ?? 'maintain';
+  const isAdolescent = (ctx.profile?.age ?? 28) < 18;
+  const deficit = calorieDeficit(targets);
+  const surplus = calorieSurplus(targets);
   const dietPref = ctx.profile?.dietary_preference ?? 'none';
   const allergies = ctx.profile?.allergies ?? [];
   const vegOnly =
@@ -140,7 +143,15 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
       return (
         `Your official daily calorie target is ${targets.calories} kcal/day (remaining today: ${calRem >= 0 ? `${calRem} kcal` : `${Math.abs(calRem)} kcal over`}).\n` +
         `• Formula: ${targets.formulaNote}\n` +
-        `• Goal (${goal}): ${goal === 'lose' ? 'TDEE − 500 kcal for ~0.45 kg/week fat loss' : goal === 'gain' ? 'TDEE + 300 kcal lean surplus' : 'Matches TDEE for steady maintenance'}.`
+        `• Goal (${goal}): ${
+          goal === 'lose'
+            ? deficit > 0
+              ? `TDEE − ${deficit} kcal${isAdolescent ? ' (growth-safe deficit)' : ' for ~0.45 kg/week fat loss'}`
+              : 'At the calorie safety floor for your age'
+            : goal === 'gain'
+              ? `TDEE + ${surplus} kcal lean surplus`
+              : 'Matches TDEE for steady maintenance'
+        }.`
       );
     }
     if (/\b(protein)\b/.test(q)) {
@@ -166,7 +177,7 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
   if (/\b(what is|what are|explain)\b.*\b(macro|macros|bmr|tdee|bmi|fiber|protein|carb|carbs|calorie|calories|deficit)\b/.test(q)) {
     return (
       `Quick breakdown:\n` +
-      `• BMR (${targets.bmr} kcal): energy your body burns just staying alive at rest (Mifflin-St Jeor).\n` +
+      `• BMR (${targets.bmr} kcal): energy your body burns just staying alive at rest (${targets.equation}).\n` +
       `• TDEE (${targets.tdee} kcal): BMR multiplied by your daily movement level.\n` +
       `• Macros: Protein (${targets.protein}g, 4 kcal/g — muscle & fullness), Carbs (${targets.carbs}g, 4 kcal/g — primary energy), Fat (${targets.fat}g, 9 kcal/g — hormones & vitamins).\n` +
       `• Fiber (${targets.fiber}g): indigestible plant carb that keeps digestion smooth and hunger low.`
@@ -253,7 +264,7 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
   if (/\b(formula|bmr|tdee|bmi|calculate|target|targets|nutrient|micronutrient)\b/.test(q)) {
     return (
       `Your daily targets are built using official clinical formulas:\n` +
-      `• BMR (Mifflin-St Jeor): ${targets.bmr} kcal/day\n` +
+      `• BMR (${targets.equation}): ${targets.bmr} kcal/day\n` +
       `• TDEE (× activity factor): ${targets.tdee} kcal/day\n` +
       `• Goal Target (${goal}): ${targets.calories} kcal/day\n` +
       `• Macros: ${targets.protein}g protein (${targets.proteinPerKg} g/kg), ${targets.fat}g fat, ${targets.carbs}g carbs\n` +
@@ -431,7 +442,9 @@ function buildSmartLocalReply(question: string, history: CoachMessage[], ctx: Co
     return (
       `${trendStr}\n\n` +
       (goal === 'lose'
-        ? `For steady fat loss at ${targets.calories} kcal/day (500 kcal below TDEE), focus on ${targets.protein}g protein + ${targets.fiber}g fiber and judge progress by weekly averages rather than single-day fluctuations.`
+        ? deficit > 0
+          ? `For steady fat loss at ${targets.calories} kcal/day (${deficit} kcal below TDEE${isAdolescent ? ', growth-safe' : ''}), focus on ${targets.protein}g protein + ${targets.fiber}g fiber and judge progress by weekly averages rather than single-day fluctuations.`
+          : `Your calorie target is at the safety floor for your age (${targets.calories} kcal/day). Focus on ${targets.protein}g protein + ${targets.fiber}g fiber and steady habits rather than restricting further.`
         : goal === 'gain'
           ? `For lean muscle gain at ${targets.calories} kcal/day (+300 kcal surplus), keep protein steady at ${targets.protein}g and progress gradually in training.`
           : `For maintenance around ${targets.calories} kcal/day, stay within ±150 kcal of target and keep steps steady.`)

@@ -77,6 +77,8 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
       }),
     [sex, age, heightCm, weightKg, activityLevel, goal, trackType],
   );
+  const ageNumber = Number(age) || 27;
+  const isAdolescent = ageNumber < 18;
 
   const finish = async () => {
     if (!session) return;
@@ -301,7 +303,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
                       <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-primary-text">Step 2</p>
                       <h1 className="mt-1 font-display text-2xl font-extrabold tracking-tight text-ink">Your body metrics</h1>
                       <p className="mt-1.5 text-sm leading-relaxed text-muted">
-                        Used with the Mifflin-St Jeor, IOM, and EFSA equations to calculate your nutrient targets.
+                        Used with {isAdolescent ? 'the FAO/WHO/UNU (ages 12–17)' : 'the Mifflin-St Jeor'}, IOM, and EFSA equations to calculate your nutrient targets.
                       </p>
                     </div>
 
@@ -425,7 +427,11 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
                           <div className="flex items-start justify-between gap-3">
                             <div>
                               <p className="font-display text-sm font-bold text-ink">{g.label}</p>
-                              <p className="mt-0.5 text-xs text-muted">{g.hint}</p>
+                              <p className="mt-0.5 text-xs text-muted">
+                                {g.id === 'lose' && isAdolescent
+                                  ? 'Up to 250 kcal below TDEE (growth-safe) + higher protein'
+                                  : g.hint}
+                              </p>
                             </div>
                             {goal === g.id && <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" />}
                           </div>

@@ -238,6 +238,60 @@ test('Nutrition: adolescents use FAO/WHO/UNU BMR, growth-safe floors, and expose
   assert.equal(adultMale.calories, 2070); // 1658.75 * 1.55 - 500 = 2071.06 -> 2070
 });
 
+test('Nutrition: goal adjustment helpers reflect the actual target gap and BMR equation', () => {
+  const teenLose = nutrition.computeTargets({
+    sex: 'male',
+    age: 16,
+    heightCm: 165,
+    weightKg: 55,
+    activityLevel: 'moderate',
+    goal: 'lose',
+    trackType: 'no_gym',
+  });
+  // 17.5 * 55 + 651 = 1613.5 -> 1614; TDEE 2501; 2250 target => growth-safe 250 kcal gap.
+  assert.equal(teenLose.tdee, 2501);
+  assert.equal(teenLose.calories, 2250);
+  assert.equal(nutrition.calorieDeficit(teenLose), 250);
+  assert.match(teenLose.equation, /FAO\/WHO\/UNU/);
+
+  // The 1,600 kcal floor raises the target to/above TDEE: never advertise a deficit.
+  const teenFloor = nutrition.computeTargets({
+    sex: 'female',
+    age: 13,
+    heightCm: 155,
+    weightKg: 45,
+    activityLevel: 'sedentary',
+    goal: 'lose',
+    trackType: 'no_gym',
+  });
+  assert.equal(teenFloor.calories, 1600);
+  assert.equal(nutrition.calorieDeficit(teenFloor), 0);
+
+  const adultLose = nutrition.computeTargets({
+    sex: 'male',
+    age: 28,
+    heightCm: 175,
+    weightKg: 70,
+    activityLevel: 'moderate',
+    goal: 'lose',
+    trackType: 'no_gym',
+  });
+  assert.equal(adultLose.equation, 'Mifflin-St Jeor');
+  assert.equal(nutrition.calorieDeficit(adultLose), 500);
+
+  const adultGain = nutrition.computeTargets({
+    sex: 'male',
+    age: 28,
+    heightCm: 175,
+    weightKg: 70,
+    activityLevel: 'moderate',
+    goal: 'gain',
+    trackType: 'no_gym',
+  });
+  assert.equal(nutrition.calorieSurplus(adultGain), 300);
+  assert.equal(nutrition.calorieDeficit(adultGain), 0);
+});
+
 test('Nutrition: burned estimate equals resting energy + step energy + logged workouts', () => {
   const profile = makeProfile('u1', {
     sex: 'male',
@@ -350,6 +404,48 @@ test('Coach client: 429 and local fallback responses degrade gracefully and keep
     const offline = await coach.askCoach('What should I eat?', [], ctx);
     assert.equal(offline.mode, 'local');
     assert.ok(offline.reply.length > 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Coach local replies: adolescent guidance uses FAO/WHO/UNU and the real growth-safe deficit', async () => {
+  const originalFetch = globalThis.fetch;
+  const teenCtx = {
+    profile: makeProfile('teen', { age: 16, sex: 'male', height_cm: 165, weight_kg: 55, goal: 'lose' }),
+    todayMeals: [],
+    todayLog: null,
+    recentLogs: [],
+  };
+  const adultCtx = {
+    profile: makeProfile('adult', { age: 28, sex: 'male', height_cm: 175, weight_kg: 70, goal: 'lose' }),
+    todayMeals: [],
+    todayLog: null,
+    recentLogs: [],
+  };
+  try {
+    globalThis.fetch = (async () => {
+      throw new Error('offline');
+    }) as typeof fetch;
+
+    const calories = await coach.askCoach('How many calories should I eat?', [], teenCtx);
+    assert.match(calories.reply, /TDEE − 250 kcal/);
+    assert.match(calories.reply, /growth-safe deficit/);
+    assert.match(calories.reply, /FAO\/WHO\/UNU/);
+    assert.doesNotMatch(calories.reply, /TDEE − 500|Mifflin-St Jeor|0\.45 kg/);
+
+    const formula = await coach.askCoach('Explain my calorie formula', [], teenCtx);
+    assert.match(formula.reply, /FAO\/WHO\/UNU/);
+    assert.doesNotMatch(formula.reply, /Mifflin-St Jeor/);
+
+    const weight = await coach.askCoach('How do I lose weight?', [], teenCtx);
+    assert.match(weight.reply, /250 kcal below TDEE, growth-safe/);
+    assert.doesNotMatch(weight.reply, /500 kcal below TDEE/);
+
+    const adultCalories = await coach.askCoach('How many calories should I eat?', [], adultCtx);
+    assert.match(adultCalories.reply, /TDEE − 500 kcal/);
+    assert.match(adultCalories.reply, /Mifflin-St Jeor/);
+    assert.doesNotMatch(adultCalories.reply, /FAO\/WHO\/UNU/);
   } finally {
     globalThis.fetch = originalFetch;
   }

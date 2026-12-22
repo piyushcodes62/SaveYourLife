@@ -7,7 +7,7 @@ import {
   TrendingDown, TrendingUp, Utensils, Weight,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
-import { computeTargets, computeTargetsFromProfile } from '@/lib/nutrition';
+import { calorieDeficit, calorieSurplus, computeTargets, computeTargetsFromProfile } from '@/lib/nutrition';
 import {
   addWorkoutToDate, deleteMeal, getDailyLogForDate, getDailyLogs, getMeals,
   updateMeal, upsertDailyLog, upsertProfile,
@@ -113,6 +113,8 @@ export default function Dashboard({
   }, [entitlements.limits.mealPlanner]);
 
   const targets = computeTargetsFromProfile(profile);
+  const deficitKcal = calorieDeficit(targets);
+  const surplusKcal = calorieSurplus(targets);
   const eaten = meals.reduce((s, m) => s + Number(m.calories), 0);
   const protein = meals.reduce((s, m) => s + Number(m.protein_g), 0);
   const carbs = meals.reduce((s, m) => s + Number(m.carbs_g), 0);
@@ -266,9 +268,13 @@ export default function Dashboard({
           <span className="inline-flex items-center gap-1.5">
             <GoalIcon className="h-4 w-4 shrink-0 text-primary-text" />
             {profile?.goal === 'lose'
-              ? `Fat loss target: ${targets.calories} kcal (TDEE − 500)`
+              ? deficitKcal > 0
+                ? `Fat loss target: ${targets.calories} kcal (TDEE − ${deficitKcal} kcal)`
+                : `Calorie target: ${targets.calories} kcal (safety floor for your age)`
               : profile?.goal === 'gain'
-                ? `Lean gain target: ${targets.calories} kcal (TDEE + 300)`
+                ? surplusKcal > 0
+                  ? `Lean gain target: ${targets.calories} kcal (TDEE + ${surplusKcal} kcal)`
+                  : `Calorie target: ${targets.calories} kcal (safety floor for your age)`
                 : `Maintenance target: ${targets.calories} kcal`}
           </span>
         }

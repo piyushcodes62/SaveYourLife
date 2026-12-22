@@ -30,6 +30,17 @@ export interface MacroTargets {
   healthyWeightRangeKg: [number, number];
   proteinPerKg: number;
   formulaNote: string;
+  equation: string;
+}
+
+/** Rounded gap (10 kcal precision) between TDEE and the final target, clamped at 0. */
+export function calorieDeficit(t: Pick<MacroTargets, 'tdee' | 'calories'>): number {
+  return Math.max(0, Math.round((t.tdee - t.calories) / 10) * 10);
+}
+
+/** Rounded gap (10 kcal precision) between the final target and TDEE, clamped at 0. */
+export function calorieSurplus(t: Pick<MacroTargets, 'tdee' | 'calories'>): number {
+  return Math.max(0, Math.round((t.calories - t.tdee) / 10) * 10);
 }
 
 const PAL_FACTORS: Record<ActivityLevel, number> = {
@@ -167,6 +178,7 @@ export function computeTargets(input: {
     healthyWeightRangeKg,
     proteinPerKg: Math.round((protein / weightKg) * 10) / 10,
     formulaNote: `${equation} BMR (${bmr} kcal) × ${pal} PAL = ${tdee} kcal TDEE`,
+    equation,
   };
 }
 

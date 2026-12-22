@@ -30,7 +30,7 @@ const BRAND_POINTS = [
   {
     icon: Dumbbell,
     title: 'Science-backed body targets',
-    text: 'Mifflin-St Jeor BMR, PAL TDEE, ISSN protein, IOM fiber, and WHO sugar and sodium caps computed for your body.',
+    text: 'Mifflin-St Jeor (adults) / FAO/WHO/UNU (ages 12–17) BMR, PAL TDEE, ISSN protein, IOM fiber, and WHO sugar and sodium caps computed for your body.',
   },
   {
     icon: Salad,

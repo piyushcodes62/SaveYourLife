@@ -69,7 +69,7 @@ function WorkspaceLoader({ label = 'Loading…' }: { label?: string }) {
 }
 
 export default function App() {
-  const { session, profile, entitlements, loading, refreshProfile, signOut } = useAuth();
+  const { session, profile, entitlements, loading, refreshProfile, signOut, autoConfirmSignup } = useAuth();
   const [tab, setTab] = useState('home');
   const [showSettings, setShowSettings] = useState(false);
   const [showPricing, setShowPricing] = useState(false);
@@ -855,8 +855,17 @@ export default function App() {
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-muted">Account status</p>
                   <p className="mt-0.5 text-xs font-bold text-ink">
-                    {session.emailVerified ? 'Email verified' : 'Unverified'}
+                    {autoConfirmSignup
+                      ? 'Email not verified'
+                      : session.emailVerified
+                        ? 'Email verified'
+                        : 'Unverified'}
                   </p>
+                  {autoConfirmSignup && (
+                    <p className="mt-0.5 text-[11px] leading-snug text-muted">
+                      Auto-confirm signup is enabled on this deployment; email ownership is not checked.
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="flex items-start gap-3 rounded-2xl border border-line bg-surface2 px-3.5 py-3">

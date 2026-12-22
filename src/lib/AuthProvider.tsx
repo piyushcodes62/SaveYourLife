@@ -27,6 +27,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authConfigured, setAuthConfigured] = useState(false);
   const [emailVerificationRequired, setEmailVerificationRequired] = useState(true);
+  const [autoConfirmSignup, setAutoConfirmSignup] = useState(false);
   const sessionRef = useRef<AppSession | null>(null);
 
   const applySignedOut = useCallback(() => {
@@ -129,9 +130,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     fetch('/api/auth?action=status', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { features?: { emailVerification?: boolean } } | null) => {
+      .then((data: { features?: { emailVerification?: boolean; autoConfirmSignup?: boolean } } | null) => {
         if (!cancelled && data?.features) {
           setEmailVerificationRequired(data.features.emailVerification !== false);
+          setAutoConfirmSignup(data.features.autoConfirmSignup === true);
         }
       })
       .catch(() => {
@@ -187,6 +189,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         authConfigured,
         emailVerificationRequired,
+        autoConfirmSignup,
         refreshSession: syncSession,
         refreshProfile,
         refreshEntitlements,

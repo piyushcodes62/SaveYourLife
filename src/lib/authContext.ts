@@ -27,6 +27,7 @@ export interface AuthContextValue {
   loading: boolean;
   authConfigured: boolean;
   emailVerificationRequired: boolean;
+  autoConfirmSignup: boolean;
   refreshSession: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshEntitlements: () => Promise<void>;
@@ -41,6 +42,7 @@ export const AuthContext = createContext<AuthContextValue>({
   loading: true,
   authConfigured: false,
   emailVerificationRequired: true,
+  autoConfirmSignup: false,
   refreshSession: async () => {},
   refreshProfile: async () => {},
   refreshEntitlements: async () => {},

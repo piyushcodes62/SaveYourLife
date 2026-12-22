@@ -114,7 +114,7 @@ const FEATURES: {
   {
     icon: Calculator,
     title: 'Transparent, formula-based targets',
-    text: 'Targets use published equations — Mifflin-St Jeor BMR, PAL multipliers, ISSN protein ranges, IOM fiber, WHO sugar and sodium limits, and EFSA hydration.',
+    text: 'Targets use published equations — Mifflin-St Jeor (adults) and FAO/WHO/UNU (ages 12–17) BMR, PAL multipliers, ISSN protein ranges, IOM fiber, WHO sugar and sodium limits, and EFSA hydration.',
     badge: 'Free',
     tone: 'neutral',
   },
@@ -658,7 +658,7 @@ function LandingPage({
                     >
                       <item.icon className="h-5 w-5" aria-hidden="true" />
                     </span>
-                    <span className="font-display text-3xl font-extrabold tracking-tight text-primary-soft2" aria-hidden="true">
+                    <span className="font-display text-3xl font-extrabold tracking-tight text-primary-text/70" aria-hidden="true">
                       {item.step}
                     </span>
                   </div>
@@ -1251,7 +1251,7 @@ function AboutPage({ onOpenAuth }: { onOpenAuth: (mode?: 'login' | 'register') =
     {
       icon: Calculator,
       title: 'Transparent formulas',
-      text: 'Every target comes from published equations — Mifflin-St Jeor BMR, FAO/WHO/UNU PAL multipliers, ISSN protein ranges, IOM dietary fiber, WHO free-sugar and sodium limits, and EFSA hydration baselines.',
+      text: 'Every target comes from published equations — Mifflin-St Jeor (adults) and FAO/WHO/UNU (ages 12–17) BMR, FAO/WHO/UNU PAL multipliers, ISSN protein ranges, IOM dietary fiber, WHO free-sugar and sodium limits, and EFSA hydration baselines.',
     },
     {
       icon: Leaf,
